@@ -526,7 +526,7 @@ class OfflineSyncDatabase implements Database {
     if (rows.isEmpty) return [];
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>(rows.first.table)) {
-      _watchEffects.unknown(transaction);
+      _watchEffects.untrackedWrite(rows.first.table, transaction);
       return _delegate.insert<T>(
         rows,
         transaction: transaction,
@@ -847,7 +847,7 @@ class OfflineSyncDatabase implements Database {
     if (rows.isEmpty) return [];
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>(rows.first.table)) {
-      _watchEffects.unknown(transaction);
+      _watchEffects.untrackedWrite(rows.first.table, transaction);
       return _delegate.update<T>(
         rows,
         columns: columns,
@@ -889,7 +889,7 @@ class OfflineSyncDatabase implements Database {
   }) async {
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>(row.table)) {
-      _watchEffects.unknown(transaction);
+      _watchEffects.untrackedWrite(row.table, transaction);
       return _delegate.updateRow<T>(
         row,
         columns: columns,
@@ -988,7 +988,10 @@ class OfflineSyncDatabase implements Database {
   }) async {
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>()) {
-      _watchEffects.unknown(transaction);
+      _watchEffects.untrackedWrite(
+        serializationManager.getTableForType(T),
+        transaction,
+      );
       return _delegate.updateWhere<T>(
         columnValues: columnValues,
         where: where,
@@ -1102,7 +1105,10 @@ class OfflineSyncDatabase implements Database {
   }) async {
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>()) {
-      _watchEffects.unknown(transaction);
+      _watchEffects.untrackedWrite(
+        serializationManager.getTableForType(T),
+        transaction,
+      );
       return _delegate.deleteWhere<T>(
         where: where,
         orderBy: orderBy,

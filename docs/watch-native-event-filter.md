@@ -48,11 +48,17 @@ Offline Sync's observed transaction boundaries. Arbitrary application transactio
 callbacks are marked uncertain because they can also use the raw delegate.
 Their uncertainty survives until commit and is acknowledged like a table version.
 
+Typed writes to non-synchronized tables need no effect bookkeeping: their native
+notifications already reach dependent watches. Direct writes to `CrdtDataRow` or
+`CrdtDataDeleted` are the exception because their notifications pass through the
+metadata filter; these writes mark their effects uncertain.
+
 A borrowed transaction's actual commit cannot be observed with the existing ORM
-API. Once a borrowed transaction, raw request, or untracked mutation reaches the
-wrapper without an observed transaction, metadata filtering is disabled for the
-shared context's lifetime. It cannot be re-enabled after a timeout: the borrowed
-transaction might still be open. Native events continue working normally.
+API. Once a tracked mutation in a borrowed transaction, a raw request, or a direct
+write to the filtered metadata tables reaches the wrapper without an observed
+transaction, metadata filtering is disabled for the shared context's lifetime.
+It cannot be re-enabled after a timeout: the borrowed transaction might still
+be open. Native events continue working normally.
 
 Writes that bypass Offline Sync entirely cannot be detected in memory. If CRDT
 metadata can be changed by another isolate, an independent database owner, or

@@ -158,6 +158,30 @@ void main() {
   );
 
   test(
+    'Given a watched person with metadata filtering enabled, '
+    'when a typed bulk metadata update hides the person through Offline Sync, '
+    'then the native notification refreshes visibility without a domain write.',
+    () async {
+      final person = await Person.db.insertRow(session, Person(name: 'Visible'));
+      final before = (await Person.db.findById(testSession, person.id!))!.toJson();
+      final events = await _record(Person.db.watch(session, throttle: null));
+      await _settle();
+
+      await CrdtDataRow.db.updateWhere(
+        session,
+        columnValues: (t) => [t.visibility(CrdtDataRowVisibility.foreignKeyCascade)],
+        where: (t) => t.uuidRowId.equals(person.id),
+      );
+      await _waitFor(() => events.last.isEmpty);
+      final after = (await Person.db.findById(testSession, person.id!))!.toJson();
+
+      expect(events.first.single.id, person.id);
+      expect(events.last, isEmpty);
+      expect(after, before);
+    },
+  );
+
+  test(
     'Given visible, deleted, and inaccessible persons, '
     'when a filtered ordered paginated watch starts, '
     'then its rows equal find with the same arguments.',
@@ -530,7 +554,7 @@ void main() {
       final initial = await _next(events);
 
       final space = await OfflineSyncSpace.db.insertRow(
-        testSession,
+        session,
         OfflineSyncSpace(uuidSpaceId: spaceUuid),
       );
       final result = await _until(events, (rows) => rows.isNotEmpty);
@@ -637,6 +661,51 @@ void main() {
       expect(events.every((rows) => rows.single.name == 'Watched'), isTrue);
     },
   );
+
+  group('Given a person watch after unrelated space CRUD through Offline Sync,', () {
+    late City city;
+    late List<List<Person>> events;
+    late int beforeDelete;
+
+    setUp(() async {
+      await Person.db.insertRow(session, Person(name: 'Watched'));
+      city = await City.db.insertRow(session, City(name: 'Unrelated'));
+      events = await _record(Person.db.watch(session, throttle: null));
+
+      final space = await OfflineSyncSpace.db.insertRow(session, OfflineSyncSpace());
+      await OfflineSyncSpace.db.update(
+        session,
+        [space.copyWith(uuidSpaceId: const Uuid().v7obj())],
+      );
+      await OfflineSyncSpace.db.updateRow(
+        session,
+        space.copyWith(uuidSpaceId: const Uuid().v7obj()),
+      );
+      await OfflineSyncSpace.db.updateWhere(
+        session,
+        columnValues: (t) => [t.uuidSpaceId(const Uuid().v7obj())],
+        where: (t) => t.id.equals(space.id),
+      );
+      await OfflineSyncSpace.db.deleteWhere(
+        session,
+        where: (t) => t.id.equals(space.id),
+      );
+      await _settle();
+      beforeDelete = events.length;
+    });
+
+    test(
+      'when city visibility changes, '
+      'then unrelated metadata still does not reemit the person query.',
+      () async {
+        await City.db.deleteRow(session, city);
+        await _settle();
+
+        expect(events, hasLength(beforeDelete));
+        expect(events.last.single.name, 'Watched');
+      },
+    );
+  });
 
   test(
     'Given a watched person and a newer inbound rename, '

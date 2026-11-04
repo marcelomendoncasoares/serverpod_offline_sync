@@ -1,6 +1,8 @@
 import 'package:meta/meta.dart';
 import 'package:serverpod_database/serverpod_database.dart';
 
+import '../generated/data/deleted.dart';
+import '../generated/data/row.dart';
 import '../sync/diagnostics.dart';
 
 /// In-memory semantic information accompanying native SQLite notifications.
@@ -106,6 +108,15 @@ class NativeWatchEffects {
     }
 
     effects.tables.addAll(tables);
+  }
+
+  /// Keeps direct metadata writes conservative outside the CRDT recorder.
+  /// Other typed writes already have unfiltered native notification paths.
+  void untrackedWrite(Table? table, Transaction? transaction) {
+    final name = table?.tableName;
+    if (name == CrdtDataRow.t.tableName || name == CrdtDataDeleted.t.tableName) {
+      unknown(transaction);
+    }
   }
 
   /// Records an unclassified write without erasing earlier classifications.

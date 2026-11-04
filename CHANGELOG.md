@@ -3,6 +3,7 @@
 - fix: Filter unrelated SQLite metadata notifications using in-memory transaction
   effects while retaining native notifications for domain writes, visibility
   projections, and membership changes. No triggers or notification tables are used.
+  Ordinary non-synchronized table writes preserve metadata filtering.
 - feat: BREAKING. `onMergeSuccess` receives affected domain table names as its third
   argument. `mergeChanges` returns the same conservative set after commit.
 
