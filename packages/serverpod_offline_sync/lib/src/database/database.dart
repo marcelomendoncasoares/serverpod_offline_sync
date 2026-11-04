@@ -1466,7 +1466,7 @@ class OfflineSyncDatabase implements Database {
     Transaction? transaction,
     QueryParameters? parameters,
   }) async {
-    _watchEffects.unknown(transaction);
+    _watchEffects.rawStatement(query, transaction);
     return _delegate.unsafeExecute(
       query,
       timeoutInSeconds: timeoutInSeconds,
@@ -1482,7 +1482,7 @@ class OfflineSyncDatabase implements Database {
     Transaction? transaction,
     QueryParameters? parameters,
   }) async {
-    _watchEffects.unknown(transaction);
+    _watchEffects.rawStatement(query, transaction);
     return _delegate.unsafeQuery(
       query,
       timeoutInSeconds: timeoutInSeconds,
@@ -1497,7 +1497,7 @@ class OfflineSyncDatabase implements Database {
     int? timeoutInSeconds,
     Transaction? transaction,
   }) async {
-    _watchEffects.unknown(transaction);
+    _watchEffects.rawStatement(query, transaction);
     return _delegate.unsafeSimpleExecute(
       query,
       timeoutInSeconds: timeoutInSeconds,
@@ -1511,7 +1511,7 @@ class OfflineSyncDatabase implements Database {
     int? timeoutInSeconds,
     Transaction? transaction,
   }) async {
-    _watchEffects.unknown(transaction);
+    _watchEffects.rawStatement(query, transaction);
     return _delegate.unsafeSimpleQuery(
       query,
       timeoutInSeconds: timeoutInSeconds,

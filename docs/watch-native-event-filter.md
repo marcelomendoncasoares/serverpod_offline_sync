@@ -53,16 +53,24 @@ notifications already reach dependent watches. Direct writes to `CrdtDataRow` or
 `CrdtDataDeleted` are the exception because their notifications pass through the
 metadata filter; these writes mark their effects uncertain.
 
+Raw SQL uses a case-insensitive substring check for both metadata table names.
+Only statements containing either name mark their effects uncertain, so ordinary
+raw reads and domain writes preserve filtering. Quoted or schema-qualified names
+still match. References in reads, comments, and string literals conservatively
+match too; this check does not parse SQL or identify which rows changed.
+
 A borrowed transaction's actual commit cannot be observed with the existing ORM
-API. Once a tracked mutation in a borrowed transaction, a raw request, or a direct
-write to the filtered metadata tables reaches the wrapper without an observed
-transaction, metadata filtering is disabled for the shared context's lifetime.
+API. Once a tracked mutation in a borrowed transaction, raw SQL naming a filtered
+metadata table, or a direct typed write to such a table reaches the wrapper without
+an observed transaction, metadata filtering is disabled for the shared context's
+lifetime.
 It cannot be re-enabled after a timeout: the borrowed transaction might still
 be open. Native events continue working normally.
 
 Writes that bypass Offline Sync entirely cannot be detected in memory. If CRDT
-metadata can be changed by another isolate, an independent database owner, or
-code using the underlying database directly, configure the shared
+metadata can be changed by another isolate, an independent database owner, code
+using the underlying database directly, or indirectly through custom triggers or
+views whose SQL callers do not name the metadata tables, configure the shared
 `OfflineSyncDatabaseContext` with `filterMetadataChanges: false`. Domain-table
 and membership events are observed regardless. This is an explicit ownership
 contract, not a claim of automatic provenance detection from SQLite table names.

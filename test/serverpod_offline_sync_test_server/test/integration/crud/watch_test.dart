@@ -182,6 +182,34 @@ void main() {
   );
 
   test(
+    'Given a watched person with metadata filtering enabled, '
+    'when raw SQL with a quoted uppercase metadata table name hides the person, '
+    'then the native notification refreshes visibility without a domain write.',
+    () async {
+      final person = await Person.db.insertRow(session, Person(name: 'Visible'));
+      final metadata = (await CrdtDataRow.db.findFirstRow(
+        testSession,
+        where: (t) => t.uuidRowId.equals(person.id),
+      ))!;
+      final before = (await Person.db.findById(testSession, person.id!))!.toJson();
+      final events = await _record(Person.db.watch(session, throttle: null));
+      await _settle();
+
+      await session.db.unsafeQuery(
+        'UPDATE main."${CrdtDataRow.t.tableName.toUpperCase()}" '
+        'SET "visibility" = ${CrdtDataRowVisibility.foreignKeyCascade.index} '
+        'WHERE "id" = ${metadata.id} RETURNING "id"',
+      );
+      await _waitFor(() => events.last.isEmpty);
+      final after = (await Person.db.findById(testSession, person.id!))!.toJson();
+
+      expect(events.first.single.id, person.id);
+      expect(events.last, isEmpty);
+      expect(after, before);
+    },
+  );
+
+  test(
     'Given visible, deleted, and inaccessible persons, '
     'when a filtered ordered paginated watch starts, '
     'then its rows equal find with the same arguments.',
@@ -703,6 +731,52 @@ void main() {
 
         expect(events, hasLength(beforeDelete));
         expect(events.last.single.name, 'Watched');
+      },
+    );
+  });
+
+  group('Given independent person and city watches,', () {
+    late City city;
+    late List<List<Person>> personEvents;
+    late List<List<City>> cityEvents;
+    late int beforeRawSql;
+
+    setUp(() async {
+      await Person.db.insertRow(session, Person(name: 'Watched'));
+      city = await City.db.insertRow(session, City(name: 'Before'));
+      personEvents = await _record(Person.db.watch(session, throttle: null));
+      cityEvents = await _record(City.db.watch(session, throttle: null));
+      await _settle();
+      beforeRawSql = personEvents.length;
+    });
+
+    test(
+      'when raw reads and city renames precede a city visibility change, '
+      'then city notifications arrive while person metadata stays filtered.',
+      () async {
+        await session.db.unsafeQuery('SELECT 1');
+        await session.db.unsafeSimpleQuery('SELECT "name" FROM "person"');
+        await session.db.unsafeExecute(
+          "UPDATE city SET name = 'Raw execute'",
+        );
+        await _waitFor(() => cityEvents.last.single.name == 'Raw execute');
+        final firstRename = cityEvents.last.single.name;
+
+        await session.db.unsafeSimpleExecute(
+          "UPDATE city SET name = 'Raw simple execute'",
+        );
+        await _waitFor(() => cityEvents.last.single.name == 'Raw simple execute');
+        final secondRename = cityEvents.last.single.name;
+
+        await City.db.deleteRow(session, city);
+        await _waitFor(() => cityEvents.last.isEmpty);
+        await _settle();
+
+        expect(firstRename, 'Raw execute');
+        expect(secondRename, 'Raw simple execute');
+        expect(cityEvents.last, isEmpty);
+        expect(personEvents, hasLength(beforeRawSql));
+        expect(personEvents.last.single.name, 'Watched');
       },
     );
   });

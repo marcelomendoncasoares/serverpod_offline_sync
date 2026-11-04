@@ -119,6 +119,17 @@ class NativeWatchEffects {
     }
   }
 
+  /// Conservatively recognizes direct metadata SQL without parsing statements.
+  /// Matches in reads, comments, or literals can also disable filtering.
+  /// Indirect metadata writers must explicitly disable filtering in the context.
+  void rawStatement(String query, Transaction? transaction) {
+    final normalized = query.toLowerCase();
+    if (normalized.contains(CrdtDataRow.t.tableName.toLowerCase()) ||
+        normalized.contains(CrdtDataDeleted.t.tableName.toLowerCase())) {
+      unknown(transaction);
+    }
+  }
+
   /// Records an unclassified write without erasing earlier classifications.
   void unknown(Object? transaction) {
     final effects = _transactions[transaction];

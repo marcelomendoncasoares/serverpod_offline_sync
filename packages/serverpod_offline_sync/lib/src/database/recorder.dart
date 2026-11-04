@@ -264,7 +264,8 @@ class OfflineSyncDatabaseContext {
   /// Whether watches may skip metadata events using this context's write cache.
   ///
   /// Set to false when CRDT metadata is written directly through the underlying
-  /// database, another isolate, or an independently owned database connection.
+  /// database, another isolate, an independently owned database connection,
+  /// or indirectly through custom triggers or views.
   /// Domain-table and membership notifications are always observed natively.
   /// An unobserved transaction passed to Offline Sync also disables this
   /// optimization for the shared context's lifetime.
