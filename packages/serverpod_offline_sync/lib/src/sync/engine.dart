@@ -27,9 +27,17 @@ export 'space_state.dart' show OfflineSyncPeerMode;
 part 'session.dart';
 part 'revision_capture.dart';
 
-/// Callback function for when a merge is successful.
+/// Called after a successful per-space merge/checkpoint exchange.
+///
+/// [affectedTables] contains domain tables whose stored rows or visibility may
+/// have changed during this local merge. It is empty for metadata-only merges
+/// and outbound acknowledgements. Membership adoption is a separate operation.
 typedef OfflineSyncOnMergeSuccess =
-    FutureOr<void> Function(UuidValue spaceUuid, Hlc syncedHlc);
+    FutureOr<void> Function(
+      UuidValue spaceUuid,
+      Hlc syncedHlc,
+      Set<String> affectedTables,
+    );
 
 /// A tuple representing the ownership of a domain row.
 typedef DomainRowOwner = ({bool exists, int? spaceId});
@@ -168,11 +176,33 @@ class OfflineSyncEngine {
     int? receivedRevision,
     OfflineSyncCancellation? cancellation,
     bool requireWriteAccess = false,
+  }) async => (await _mergeInboundBatch(
+    session,
+    userId: userId,
+    spaceId: spaceId,
+    mergeSet: mergeSet,
+    sourcePeerId: sourcePeerId,
+    receivedRevision: receivedRevision,
+    cancellation: cancellation,
+    requireWriteAccess: requireWriteAccess,
+  )).syncedHlc;
+
+  Future<({Hlc? syncedHlc, Set<String> affectedTables})> _mergeInboundBatch(
+    DatabaseSession session, {
+    required UuidValue userId,
+    required UuidValue spaceId,
+    required CrdtMergeSet mergeSet,
+    int? sourcePeerId,
+    int? receivedRevision,
+    OfflineSyncCancellation? cancellation,
+    bool requireWriteAccess = false,
   }) async {
-    if (mergeSet.isEmpty && receivedRevision == null) return null;
+    if (mergeSet.isEmpty && receivedRevision == null) {
+      return (syncedHlc: null, affectedTables: const <String>{});
+    }
     final maxSyncedHlc = mergeSet.isEmpty ? null : mergeSet.maxHlc;
     final offlineSyncDb = _openOfflineSyncDatabase(session);
-    await offlineSyncDb.mergeChanges(
+    final affectedTables = await offlineSyncDb.mergeChanges(
       mergeSet,
       userId: userId,
       spaceId: spaceId,
@@ -181,7 +211,7 @@ class OfflineSyncEngine {
       receivedRevision: receivedRevision,
       requireWriteAccess: requireWriteAccess,
     );
-    return maxSyncedHlc;
+    return (syncedHlc: maxSyncedHlc, affectedTables: affectedTables);
   }
 
   /// Synchronizes independent numbered batches over one bidirectional stream.
@@ -214,6 +244,7 @@ class OfflineSyncEngine {
     OfflineSyncSpaceState spaces,
     UuidValue spaceId,
     Hlc? receivedHlc,
+    Set<String> affectedTables,
   ) async {
     if (receivedHlc != null) spaces.recordReportedHlc(spaceId, receivedHlc);
     final syncedHlc = spaces.reportedHlcOf(spaceId);
@@ -225,7 +256,7 @@ class OfflineSyncEngine {
       return;
     }
     OfflineSyncDiagnostics.event('sync.mergeReportStart');
-    await onMergeSuccess?.call(spaceId, syncedHlc);
+    await onMergeSuccess?.call(spaceId, syncedHlc, affectedTables);
     OfflineSyncDiagnostics.event('sync.mergeReportEnd');
   }
 
