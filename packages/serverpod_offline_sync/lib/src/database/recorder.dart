@@ -27,6 +27,7 @@ import 'merge_utils/unique_resolver.dart';
 import 'schema.dart';
 import 'session.dart';
 import 'unique_index_utils.dart';
+import 'visible_changes.dart';
 
 part 'merge.dart';
 part 'merge_admission.dart';
@@ -305,6 +306,7 @@ class OfflineSyncDatabaseContext {
       tableDefinitions: _tableDefinitions,
     );
     final (tableRows, columnRows) = await schemaRegistry.syncAndGetSchema();
+    await installVisibleChanges(session.db, syncTables);
     _registryChanged = schemaRegistry.registryChanged;
 
     final columnsByTableId = <int, Map<String, CrdtSchemaColumn>>{};
