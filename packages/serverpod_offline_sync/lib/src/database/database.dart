@@ -346,12 +346,16 @@ class OfflineSyncDatabase implements Database {
   ///
   /// Like Serverpod's watch, this is unsupported on PostgreSQL. Raw SQL in caller
   /// expressions still requires [alsoTriggerOnTables] for its dependencies.
-  /// Native SQLite notifications wake watches. Metadata-only events may be
-  /// conservatively filtered using shared-owner in-memory write observations.
-  /// Domain-table events retain native behavior, including same-value writes.
-  /// Invalidation is table-wide, not predicate-specific. Configure
-  /// [OfflineSyncDatabaseContext.filterMetadataChanges] to false for metadata
-  /// writers that bypass this wrapper or its shared context.
+  ///
+  /// Results refresh when queried rows or relationships change, including when
+  /// rows become hidden or visible or the user's access to a space changes.
+  /// Unrelated changes may be skipped. The stream can still emit unchanged
+  /// results, for example after writing the same values or changing another
+  /// row in a queried table.
+  ///
+  /// If your app changes Offline Sync metadata outside these write methods, set
+  /// [OfflineSyncDatabaseContext.filterMetadataChanges] to false so watches
+  /// continue to reflect those changes.
   @override
   Stream<List<T>> watch<T extends TableRow>({
     Expression? where,
