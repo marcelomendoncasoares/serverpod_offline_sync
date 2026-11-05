@@ -1138,10 +1138,13 @@ class CrdtMutationRecorder {
     Transaction transaction, {
     ProjectionAttemptsByField attempts = const {},
   }) async {
+    if (insertedRows.isEmpty) return;
+
     _databaseContext.watchEffects.record(
       transaction,
-      insertedRows.map((row) => row.table.tableName),
+      {insertedRows.first.table.tableName},
     );
+
     validateAuthoredRows(insertedRows, null, attempts: attempts);
     await _forTrackedRows(insertedRows, transaction, (
       tableName,
@@ -1182,10 +1185,13 @@ class CrdtMutationRecorder {
     List<T> reinsertedRows,
     Transaction transaction,
   ) async {
+    if (reinsertedRows.isEmpty) return;
+
     _databaseContext.watchEffects.record(
       transaction,
-      reinsertedRows.map((row) => row.table.tableName),
+      {reinsertedRows.first.table.tableName},
     );
+
     await _forTrackedRows(reinsertedRows, transaction, (
       tableName,
       rowIds,
@@ -1291,10 +1297,13 @@ class CrdtMutationRecorder {
     Map<MergeRowKey, Map<String, Object?>> upsertInputs = const {},
     Set<String> upsertConflictColumns = const {},
   }) async {
+    if (updatedRows.isEmpty) return;
+
     _databaseContext.watchEffects.record(
       transaction,
-      updatedRows.map((row) => row.table.tableName),
+      {updatedRows.first.table.tableName},
     );
+
     await _foreignKeyProjector.assertVisibleTargets(updatedRows, columns, transaction);
 
     await _forTrackedRows(updatedRows, transaction, (
