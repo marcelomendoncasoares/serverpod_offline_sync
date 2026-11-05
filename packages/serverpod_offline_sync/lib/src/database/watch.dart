@@ -251,6 +251,7 @@ Stream<T> _watchNativeQueries<T>({
   final sinceQuery = Stopwatch();
   NativeWatchSnapshot? acknowledged;
   String? acknowledgedMembership;
+  String? membershipDuringRun;
   var dirty = false;
   var running = false;
   var cancelled = false;
@@ -288,6 +289,7 @@ Stream<T> _watchNativeQueries<T>({
       if (cancelled || controller.isPaused) return;
       dirty = false;
       running = true;
+      membershipDuringRun = null;
       sinceQuery
         ..reset()
         ..start();
@@ -302,6 +304,8 @@ Stream<T> _watchNativeQueries<T>({
         if (!cancelled) controller.addError(error, stack);
       } finally {
         running = false;
+        final observed = membershipDuringRun;
+        if (observed != null && observed != acknowledgedMembership) dirty = true;
         schedule();
         finishIfDone();
       }
@@ -319,8 +323,9 @@ Stream<T> _watchNativeQueries<T>({
         (value) {
           final initial = !ready[index];
           ready[index] = true;
+          if (membership && running) membershipDuringRun = value as String;
           final changed = membership
-              ? running || value != acknowledgedMembership
+              ? !running && value != acknowledgedMembership
               : !metadata || effects.shouldQuery(dependencies, acknowledged);
           if (initial || changed) {
             dirty = true;

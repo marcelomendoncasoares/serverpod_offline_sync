@@ -1061,6 +1061,46 @@ void main() {
   );
 
   test(
+    'Given a person query that sampled a granted shared space, '
+    'when the revoke membership notification arrives before that query finishes, '
+    'then the watch refreshes without the shared person.',
+    () async {
+      final personal = await Person.db.insertRow(session, Person(name: 'Personal'));
+      final owner = const Uuid().v7obj();
+      await session.db.transactionForUser(
+        owner,
+        (tx) => Person.db.insertRow(session, Person(name: 'Shared'), transaction: tx),
+      );
+      final space = (await OfflineSyncSpace.db.findFirstRow(
+        testSession,
+        where: (t) => t.uuidSpaceId.equals(owner),
+      ))!;
+      final gate = _WatchReadGateDatabase(testSession.db);
+      final watched = OfflineSyncDatabase(
+        gate,
+        syncTables: testSyncTables,
+        persistentUserId: testCrdtUserId,
+      );
+      final events = await _record(watched.watch<Person>(throttle: null));
+      await _settle();
+      gate.holdTypedRead();
+      addTearDown(gate.releaseTypedRead);
+
+      final grant = await _grant(space);
+      await gate.typedReadStarted.future;
+      final readsBeforeRevoke = gate.membershipReadsCompleted;
+      await OfflineSyncSpaceMember.db.deleteRow(testSession, grant);
+      await _waitFor(() => gate.membershipReadsCompleted > readsBeforeRevoke);
+      gate.releaseTypedRead();
+      await _waitFor(() => events.any((rows) => rows.length == 2));
+      await _settle();
+
+      expect(events.first.map((row) => row.id), [personal.id]);
+      expect(events.last.map((row) => row.id), [personal.id]);
+    },
+  );
+
+  test(
     'Given a granted shared person and an active watch, '
     'when the same grants are announced and their role changes, '
     'then unchanged read access does not reemit the query.',
@@ -1691,6 +1731,7 @@ class _WatchReadGateDatabase implements Database {
   Completer<void>? _typedGate;
   final membershipReadStarted = Completer<void>();
   final typedReadStarted = Completer<void>();
+  int membershipReadsCompleted = 0;
 
   void holdMembershipReads() => _membershipGate = Completer<void>();
 
@@ -1734,7 +1775,9 @@ class _WatchReadGateDatabase implements Database {
             if (!membershipReadStarted.isCompleted) membershipReadStarted.complete();
             await gate.future;
           }
-          return raw.unsafeQuery(query, parameters: parameters);
+          final result = await raw.unsafeQuery(query, parameters: parameters);
+          membershipReadsCompleted++;
+          return result;
         });
   }
 
