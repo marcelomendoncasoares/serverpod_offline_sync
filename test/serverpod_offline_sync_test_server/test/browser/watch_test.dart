@@ -58,6 +58,39 @@ void main() {
   );
 
   test(
+    'Given an active web person watch, '
+    'when a standalone metadata update hides the person before an unrelated city write, '
+    'then visibility refreshes and metadata filtering resumes.',
+    () async {
+      final person = await Person.db.insertRow(session, Person(name: 'Person'));
+      final events = <List<Person>>[];
+      final initial = Completer<void>();
+      final hidden = Completer<void>();
+      final subscription = Person.db.watch(session, throttle: null).listen((rows) {
+        events.add(rows);
+        if (!initial.isCompleted) initial.complete();
+        if (rows.isEmpty && !hidden.isCompleted) hidden.complete();
+      });
+      addTearDown(subscription.cancel);
+      await initial.future.timeout(const Duration(seconds: 10));
+
+      await session.db.unsafeExecute(
+        'UPDATE "crdt_data_rows" '
+        'SET "visibility" = ${CrdtDataRowVisibility.foreignKeyCascade.index}',
+      );
+      await hidden.future.timeout(const Duration(seconds: 10));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      final afterHide = events.length;
+      await City.db.insertRow(session, City(name: 'Unrelated'));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+
+      expect(events.first.single.id, person.id);
+      expect(events.last, isEmpty);
+      expect(events, hasLength(afterHide));
+    },
+  );
+
+  test(
     'Given a web watch of a person, '
     'when an unrelated city commits followed by a person deletion, '
     'then only the deletion refreshes the watch.',

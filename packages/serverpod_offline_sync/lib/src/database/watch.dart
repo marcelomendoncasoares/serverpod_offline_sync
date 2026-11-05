@@ -11,20 +11,7 @@ extension _OfflineSyncDatabaseWatch on OfflineSyncDatabase {
     Duration? throttle,
     Iterable<Table>? alsoTriggerOnTables,
   }) {
-    final queryInclude = copyInclude(include);
-    final queryWhere = mergeWhereWithVisibility<T>(
-      serializationManager,
-      where,
-      queryInclude,
-      whereVisible: (table) {
-        if (table.id is! ColumnUuid ||
-            !_context.isCrdtTrackedTableName(table.tableName)) {
-          return null;
-        }
-        return _watchVisibility(table);
-      },
-    );
-
+    final baseInclude = copyInclude(include);
     final dependencies = _watchDependencies(
       table: serializationManager.getTableForType(T)!,
       where: where,
@@ -32,17 +19,37 @@ extension _OfflineSyncDatabaseWatch on OfflineSyncDatabase {
       include: include,
       extraTables: alsoTriggerOnTables,
     );
-    final tracked = dependencies.where(_context.isCrdtTrackedTableName).toSet();
-    Stream<List<T>> query({Duration? throttle}) => _delegate.watch<T>(
-      where: queryWhere,
-      limit: limit,
-      offset: offset,
-      orderBy: orderBy,
-      orderByList: orderByList,
-      include: queryInclude,
-      throttle: throttle,
-      alsoTriggerOnTables: alsoTriggerOnTables,
-    );
+    final tracked = dependencies
+        .map((table) => table.tableName)
+        .where(_context.isCrdtTrackedTableName)
+        .toSet();
+    final membershipQuery = _watchMembershipQuery();
+
+    Stream<List<T>> query({Duration? throttle, List<int>? visibleSpaceIds}) {
+      final queryInclude = copyInclude(baseInclude);
+      final queryWhere = mergeWhereWithVisibility<T>(
+        serializationManager,
+        where,
+        queryInclude,
+        whereVisible: (table) {
+          if (table.id is! ColumnUuid ||
+              !_context.isCrdtTrackedTableName(table.tableName)) {
+            return null;
+          }
+          return _watchVisibility(table, visibleSpaceIds: visibleSpaceIds);
+        },
+      );
+      return _delegate.watch<T>(
+        where: queryWhere,
+        limit: limit,
+        offset: offset,
+        orderBy: orderBy,
+        orderByList: orderByList,
+        include: queryInclude,
+        throttle: throttle,
+        alsoTriggerOnTables: alsoTriggerOnTables,
+      );
+    }
 
     Stream<DatabaseResult> notifications(Iterable<String> tables) =>
         _delegate.unsafeWatch('SELECT 1', triggerOnTables: tables, throttle: null);
@@ -53,15 +60,34 @@ extension _OfflineSyncDatabaseWatch on OfflineSyncDatabase {
             effects: _watchEffects,
             dependencies: tracked,
             domainChanges: notifications({
-              ...dependencies,
+              ...dependencies.map((table) => table.unqualifiedTableName),
               CrdtSchemaTable.t.tableName,
             }),
             metadataChanges: notifications({
               CrdtDataRow.t.tableName,
               CrdtDataDeleted.t.tableName,
             }),
-            membershipChanges: _watchMembership(),
-            query: () => _readOutsideTransaction(() => query().first),
+            membershipChanges: membershipQuery == null
+                ? null
+                : _delegate
+                      .unsafeWatch(
+                        membershipQuery,
+                        triggerOnTables: {
+                          OfflineSyncSpace.t.tableName,
+                          OfflineSyncSpaceMember.t.tableName,
+                        },
+                        throttle: null,
+                      )
+                      .map((rows) => rows.map((row) => row.first).join(',')),
+            readMembership: membershipQuery == null
+                ? null
+                : () => _readOutsideTransaction(() async {
+                    final rows = await _delegate.unsafeQuery(membershipQuery);
+                    return [for (final row in rows) row.first as int];
+                  }),
+            query: (spaces) => _readOutsideTransaction(
+              () => query(visibleSpaceIds: spaces).first,
+            ),
             throttle: throttle,
           );
 
@@ -71,8 +97,8 @@ extension _OfflineSyncDatabaseWatch on OfflineSyncDatabase {
           !_recorder.isCrdtTracked<T>(rows.first.table)) {
         return rows;
       }
-      if (queryInclude != null &&
-          queryInclude.includes.values.any((nested) => nested != null)) {
+      if (baseInclude != null &&
+          baseInclude.includes.values.any((nested) => nested != null)) {
         return [for (final row in rows) _copyWithSpaceIdsStripped(row)];
       }
       rows.forEach(_stripSpaceId);
@@ -80,25 +106,18 @@ extension _OfflineSyncDatabaseWatch on OfflineSyncDatabase {
     });
   }
 
-  Stream<String>? _watchMembership() {
+  String? _watchMembershipQuery() {
     final userId = _recorder.persistentUserId;
     if (userId == null) return null;
     final space = OfflineSyncSpace.t;
     final member = OfflineSyncSpaceMember.t;
-    return _delegate
-        .unsafeWatch(
-          'SELECT ${space.id} AS visible_space FROM "${space.tableName}" '
-          'WHERE ${space.uuidSpaceId.equals(userId)} '
-          'UNION SELECT ${member.spaceId} FROM "${member.tableName}" '
-          'WHERE ${member.userUuid.equals(userId)} ORDER BY visible_space',
-          triggerOnTables: {space.tableName, member.tableName},
-          throttle: null,
-        )
-        .map((rows) => rows.map((row) => row.first).join(','))
-        .distinct();
+    return 'SELECT ${space.id} AS visible_space FROM "${space.tableName}" '
+        'WHERE ${space.uuidSpaceId.equals(userId)} '
+        'UNION SELECT ${member.spaceId} FROM "${member.tableName}" '
+        'WHERE ${member.userUuid.equals(userId)} ORDER BY visible_space';
   }
 
-  Expression _watchVisibility(Table table) {
+  Expression _watchVisibility(Table table, {List<int>? visibleSpaceIds}) {
     final spaceColumn =
         table.offlineSyncSpaceIdColumn ??
         (throw StateError('Synced table "${table.tableName}" has no spaceId column.'));
@@ -106,7 +125,12 @@ extension _OfflineSyncDatabaseWatch on OfflineSyncDatabase {
     final schema = CrdtSchemaTable.t;
     final userId = _recorder.persistentUserId;
     Expression? memberSpaces;
-    if (userId != null) {
+    if (visibleSpaceIds != null) {
+      // The fingerprint and the query must use the same membership snapshot.
+      // Reading membership separately while retaining the live SQL subquery
+      // would still miss grant/revoke races between those two reads.
+      memberSpaces = spaceColumn.inSet(visibleSpaceIds.toSet());
+    } else if (userId != null) {
       final space = OfflineSyncSpace.t;
       final member = OfflineSyncSpaceMember.t;
       memberSpaces = Expression(
@@ -151,24 +175,24 @@ Future<T> _readOutsideTransaction<T>(Future<T> Function() read) {
 
 // Match Serverpod's typed watch dependency traversal, including relation hops
 // and expressions beneath included lists. Raw SQL needs explicit extra tables.
-Set<String> _watchDependencies({
+Set<Table> _watchDependencies({
   required Table table,
   required List<Column> orderBy,
   Expression? where,
   Include? include,
   Iterable<Table>? extraTables,
 }) {
-  final tables = <String>{};
+  final tables = <Table>{};
 
   void addTable(Table? table) {
     if (table == null) return;
-    tables.add(table.tableName);
+    tables.add(table);
     final relation = table.tableRelation;
     if (relation == null) return;
     for (final hop in relation.getRelations) {
       tables
-        ..add(hop.fieldTable.tableName)
-        ..add(hop.foreignTable.tableName);
+        ..add(hop.fieldTable)
+        ..add(hop.foreignTable);
     }
   }
 
@@ -214,7 +238,8 @@ Stream<T> _watchNativeQueries<T>({
   required Stream<DatabaseResult> domainChanges,
   required Stream<DatabaseResult> metadataChanges,
   required Stream<String>? membershipChanges,
-  required Future<T> Function() query,
+  required Future<List<int>> Function()? readMembership,
+  required Future<T> Function(List<int>? membership) query,
   required Duration? throttle,
 }) {
   // The subscription owns the controller's lifetime.
@@ -225,6 +250,7 @@ Stream<T> _watchNativeQueries<T>({
   Timer? timer;
   final sinceQuery = Stopwatch();
   NativeWatchSnapshot? acknowledged;
+  String? acknowledgedMembership;
   var dirty = false;
   var running = false;
   var cancelled = false;
@@ -267,8 +293,10 @@ Stream<T> _watchNativeQueries<T>({
         ..start();
       final snapshot = effects.capture(dependencies);
       try {
-        final result = await query();
+        final membership = await readMembership?.call();
+        final result = await query(membership);
         acknowledged = snapshot;
+        acknowledgedMembership = membership?.join(',');
         if (!cancelled) controller.add(result);
       } on Object catch (error, stack) {
         if (!cancelled) controller.addError(error, stack);
@@ -280,13 +308,21 @@ Stream<T> _watchNativeQueries<T>({
     });
   }
 
-  void listen(Stream<dynamic> source, int index, {bool metadata = false}) {
+  void listen(
+    Stream<dynamic> source,
+    int index, {
+    bool metadata = false,
+    bool membership = false,
+  }) {
     subscriptions.add(
       source.listen(
-        (_) {
+        (value) {
           final initial = !ready[index];
           ready[index] = true;
-          if (initial || !metadata || effects.shouldQuery(dependencies, acknowledged)) {
+          final changed = membership
+              ? running || value != acknowledgedMembership
+              : !metadata || effects.shouldQuery(dependencies, acknowledged);
+          if (initial || changed) {
             dirty = true;
           }
           schedule();
@@ -301,7 +337,9 @@ Stream<T> _watchNativeQueries<T>({
     onListen: () {
       listen(domainChanges, 0);
       listen(metadataChanges, 1, metadata: true);
-      if (membershipChanges != null) listen(membershipChanges, 2);
+      if (membershipChanges != null) {
+        listen(membershipChanges, 2, membership: true);
+      }
     },
     onPause: () {
       for (final subscription in subscriptions) {

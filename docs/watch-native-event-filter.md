@@ -9,8 +9,13 @@ notifications remain the only source of watch wakeups.
 A watch listens to its domain dependencies, the CRDT row/tombstone tables, the
 schema registry, and the current user's space membership. Domain and schema
 events always rerun the query. Membership notifications read the current set of
-accessible space IDs; unchanged IDs (including a role-only change) do not rerun
-it. This membership check also works for writes through the underlying database.
+accessible space IDs and compare them with the membership snapshot used by the
+last successful typed query. Each query reads those IDs first and binds that same
+set into its root and included-row visibility predicates. It cannot accidentally
+observe a later grant that a subsequent revoke would hide from the membership
+stream. Notifications during a query remain dirty. Unchanged IDs (including a
+role-only change while idle) do not rerun it. This also works for membership writes
+through the underlying database.
 
 CRDT row/tombstone notifications are filtered using semantic effects recorded by
 Offline Sync. Visibility is materialized in `CrdtDataRow.visibility`; watching
@@ -34,8 +39,12 @@ report cancellation; it does not publish a watch event or expose rolled-back row
 
 Internal transactional writes record their affected tables after the awaited SQL
 succeeds, before the owning callback returns and its effects are sealed. Direct
-metadata fallbacks stay before execution because those public calls may
-autocommit and notify before their Futures complete.
+metadata fallbacks wrap the delegate call because those public calls may
+autocommit and notify before their Futures complete. A standalone call registers
+a sealed, uncertain operation before invoking the delegate and publishes its
+uncertainty version when the call finishes. Errors also advance uncertainty:
+SQLite conflict modes such as `OR FAIL` may retain earlier row changes. This can
+cause an extra rerun, but does not permanently disable filtering.
 
 Each query captures versions before reading and acknowledges that exact snapshot
 only after the typed query and included-list loading succeed. Changes during a
@@ -65,10 +74,10 @@ still match. References in reads, comments, and string literals conservatively
 match too; this check does not parse SQL or identify which rows changed.
 
 A borrowed transaction's actual commit cannot be observed with the existing ORM
-API. Once a tracked mutation in a borrowed transaction, raw SQL naming a filtered
-metadata table, or a direct typed write to such a table reaches the wrapper without
-an observed transaction, metadata filtering is disabled for the shared context's
-lifetime.
+API. Once a tracked mutation, raw SQL naming a filtered metadata table, or a direct
+typed metadata write uses a borrowed transaction, metadata filtering is disabled
+for the shared context's lifetime. Calls with no transaction use the bounded
+standalone-operation lifecycle described above.
 It cannot be re-enabled after a timeout: the borrowed transaction might still
 be open. Native events continue working normally.
 
@@ -98,8 +107,10 @@ adoption is a separate operation and is not represented as an inbound row merge.
 ## Costs and deliberate limitations
 
 Each active watch uses native lightweight notification queries plus the typed
-query when eligible. Membership events read accessible space IDs. Domain writes
-retain native table-level behavior, so same-value writes and some rolled-back
+query when eligible. Membership events and eligible typed queries read accessible
+space IDs. Binding these IDs adds one read per typed query and SQL proportional
+to the number of accessible spaces, without acquiring a write transaction.
+Domain writes retain native table-level behavior, so same-value writes and some rolled-back
 savepoint notifications can cause extra queries. Domain and metadata events
 can also cause separate reruns when throttling is disabled.
 

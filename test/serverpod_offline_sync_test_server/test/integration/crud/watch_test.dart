@@ -210,6 +210,136 @@ void main() {
   );
 
   test(
+    'Given a watched person hidden by a direct metadata upsert, '
+    'when unrelated cities are subsequently inserted, '
+    'then visibility refreshes and metadata filtering resumes.',
+    () async {
+      final person = await Person.db.insertRow(session, Person(name: 'Visible'));
+      final metadata = (await CrdtDataRow.db.findFirstRow(
+        testSession,
+        where: (t) => t.uuidRowId.equals(person.id),
+      ))!;
+      final events = await _record(Person.db.watch(session, throttle: null));
+      await _settle();
+
+      await CrdtDataRow.db.upsertRow(
+        session,
+        metadata.copyWith(visibility: CrdtDataRowVisibility.foreignKeyCascade),
+        conflictColumns: (t) => [t.id],
+        updateColumns: (t) => [t.visibility],
+      );
+      await _waitFor(() => events.last.isEmpty);
+      await _settle();
+      final afterHide = events.length;
+      await City.db.insertRow(session, City(name: 'Unrelated 1'));
+      await _settle();
+      await City.db.insertRow(session, City(name: 'Unrelated 2'));
+      await _settle();
+
+      expect(events.first.single.id, person.id);
+      expect(events.last, isEmpty);
+      expect(events, hasLength(afterHide));
+    },
+  );
+
+  test(
+    'Given an active person watch after a standalone metadata SQL update, '
+    'when unrelated cities are subsequently inserted, '
+    'then the update does not permanently disable metadata filtering.',
+    () async {
+      final person = await Person.db.insertRow(session, Person(name: 'Visible'));
+      final events = await _record(Person.db.watch(session, throttle: null));
+      await _settle();
+
+      await session.db.unsafeExecute(
+        'UPDATE "crdt_data_rows" '
+        'SET "visibility" = ${CrdtDataRowVisibility.foreignKeyCascade.index}',
+      );
+      await _waitFor(() => events.last.isEmpty);
+      await _settle();
+      final afterHide = events.length;
+      await City.db.insertRow(session, City(name: 'Unrelated 1'));
+      await _settle();
+      await City.db.insertRow(session, City(name: 'Unrelated 2'));
+      await _settle();
+
+      expect(events.first.single.id, person.id);
+      expect(events.last, isEmpty);
+      expect(events, hasLength(afterHide));
+    },
+  );
+
+  test(
+    'Given two watched persons and a standalone metadata write, '
+    'when a constraint failure retains the first row visibility change, '
+    'then the watch refreshes that change and resumes filtering unrelated writes.',
+    () async {
+      final people = await Person.db.insert(session, [
+        Person(name: 'First'),
+        Person(name: 'Second'),
+      ]);
+      final metadata = await CrdtDataRow.db.find(testSession, orderBy: (t) => t.id);
+      final first = metadata.first;
+      final events = await _record(Person.db.watch(session, throttle: null));
+      await _settle();
+
+      final failure = session.db.unsafeExecute(
+        'UPDATE OR FAIL "crdt_data_rows" '
+        'SET "visibility" = ${CrdtDataRowVisibility.foreignKeyCascade.index}, '
+        '"id" = ${first.id} '
+        'WHERE "id" IN (${metadata.map((row) => row.id).join(',')})',
+      );
+      await expectLater(
+        failure,
+        throwsA(
+          predicate<Object>(
+            (error) => error.toString().contains(
+              'UNIQUE constraint failed: crdt_data_rows.id',
+            ),
+          ),
+        ),
+      );
+      await _waitFor(() => events.last.length == 1);
+      final stored = await CrdtDataRow.db.find(testSession, orderBy: (t) => t.id);
+      await _settle();
+      final afterFailure = events.length;
+      await City.db.insertRow(session, City(name: 'Unrelated'));
+      await _settle();
+
+      expect(stored.first.visibility, CrdtDataRowVisibility.foreignKeyCascade);
+      expect(stored.last.visibility, CrdtDataRowVisibility.userInsert);
+      expect(
+        events.last.single.id,
+        people.singleWhere((p) => p.id != first.uuidRowId).id,
+      );
+      expect(events, hasLength(afterFailure));
+    },
+  );
+
+  test(
+    'Given a person watch with a schema-qualified city dependency, '
+    'when a city changes, '
+    'then SQLite notifications refresh the person query.',
+    () async {
+      final person = await Person.db.insertRow(session, Person(name: 'Person'));
+      final events = await _record(
+        Person.db.watch(
+          session,
+          throttle: null,
+          alsoTriggerOnTables: [Table<UuidValue?>(tableName: 'main.city')],
+        ),
+      );
+      await _settle();
+      final before = events.length;
+
+      await City.db.insertRow(testSession, City(name: 'City'));
+      await _waitFor(() => events.length > before);
+
+      expect(events.last.single.id, person.id);
+    },
+  );
+
+  test(
     'Given visible, deleted, and inaccessible persons, '
     'when a filtered ordered paginated watch starts, '
     'then its rows equal find with the same arguments.',
@@ -839,6 +969,98 @@ void main() {
   );
 
   test(
+    'Given a shared person whose membership watch is waiting to read, '
+    'when a domain refresh observes a grant before it is revoked, '
+    'then the delayed membership notification removes the shared person.',
+    () async {
+      final owner = const Uuid().v7obj();
+      final shared = await session.db.transactionForUser(
+        owner,
+        (tx) => Person.db.insertRow(session, Person(name: 'Shared'), transaction: tx),
+      );
+      final space = (await OfflineSyncSpace.db.findFirstRow(
+        testSession,
+        where: (t) => t.uuidSpaceId.equals(owner),
+      ))!;
+      final gate = _WatchReadGateDatabase(testSession.db);
+      final watched = OfflineSyncDatabase(
+        gate,
+        syncTables: testSyncTables,
+        persistentUserId: testCrdtUserId,
+      );
+      final events = await _record(watched.watch<Person>(throttle: null));
+      await _settle();
+      gate.holdMembershipReads();
+      addTearDown(gate.releaseMembershipReads);
+
+      final grant = await _grant(space);
+      await gate.membershipReadStarted.future;
+      await Person.db.updateRow(
+        testSession,
+        shared.copyWith(name: 'Renamed'),
+        columns: (t) => [t.name],
+      );
+      await _waitFor(() => events.last.isNotEmpty);
+      final granted = events.last;
+      await OfflineSyncSpaceMember.db.deleteRow(testSession, grant);
+      gate.releaseMembershipReads();
+      await _waitFor(() => events.last.isEmpty);
+
+      expect(events.first, isEmpty);
+      expect(granted.single.id, shared.id);
+      expect(events.last, isEmpty);
+    },
+  );
+
+  test(
+    'Given a person query waiting to read after sampling membership, '
+    'when a shared space is granted and then revoked before membership notification, '
+    'then the query cannot retain access from between its membership reads.',
+    () async {
+      final personal = await Person.db.insertRow(session, Person(name: 'Personal'));
+      final owner = const Uuid().v7obj();
+      await session.db.transactionForUser(
+        owner,
+        (tx) => Person.db.insertRow(session, Person(name: 'Shared'), transaction: tx),
+      );
+      final space = (await OfflineSyncSpace.db.findFirstRow(
+        testSession,
+        where: (t) => t.uuidSpaceId.equals(owner),
+      ))!;
+      final gate = _WatchReadGateDatabase(testSession.db);
+      final watched = OfflineSyncDatabase(
+        gate,
+        syncTables: testSyncTables,
+        persistentUserId: testCrdtUserId,
+      );
+      final events = await _record(watched.watch<Person>(throttle: null));
+      await _settle();
+      final before = events.length;
+      gate
+        ..holdMembershipReads()
+        ..holdTypedRead();
+      addTearDown(gate.releaseMembershipReads);
+      addTearDown(gate.releaseTypedRead);
+
+      await Person.db.updateRow(
+        testSession,
+        personal.copyWith(name: 'Renamed'),
+        columns: (t) => [t.name],
+      );
+      await gate.typedReadStarted.future;
+      final grant = await _grant(space);
+      await gate.membershipReadStarted.future;
+      gate.releaseTypedRead();
+      await _waitFor(() => events.length > before);
+      await OfflineSyncSpaceMember.db.deleteRow(testSession, grant);
+      gate.releaseMembershipReads();
+      await _settle();
+
+      expect(events.last.map((row) => row.id), [personal.id]);
+    },
+  );
+
+  test(
     'Given a granted shared person and an active watch, '
     'when the same grants are announced and their role changes, '
     'then unchanged read access does not reemit the query.',
@@ -1435,5 +1657,113 @@ Future<List<CrdtMergeChange>> _syncOnce(
     await client.cancel();
     unawaited(toServer.close());
     unawaited(toClient.close());
+  }
+}
+
+/// Delays real SQLite reads without replacing their results or commit behavior.
+class _WatchReadGateDatabase implements Database {
+  _WatchReadGateDatabase(this.raw);
+
+  @override
+  DatabaseSerializationManager get serializationManager => raw.serializationManager;
+
+  @override
+  DatabaseDialect get dialect => raw.dialect;
+
+  @override
+  Future<DatabaseResult> unsafeQuery(
+    String query, {
+    int? timeoutInSeconds,
+    Transaction? transaction,
+    QueryParameters? parameters,
+  }) => raw.unsafeQuery(
+    query,
+    timeoutInSeconds: timeoutInSeconds,
+    transaction: transaction,
+    parameters: parameters,
+  );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+
+  final Database raw;
+  Completer<void>? _membershipGate;
+  Completer<void>? _typedGate;
+  final membershipReadStarted = Completer<void>();
+  final typedReadStarted = Completer<void>();
+
+  void holdMembershipReads() => _membershipGate = Completer<void>();
+
+  void releaseMembershipReads() {
+    _membershipGate?.complete();
+    _membershipGate = null;
+  }
+
+  void holdTypedRead() => _typedGate = Completer<void>();
+
+  void releaseTypedRead() {
+    _typedGate?.complete();
+    _typedGate = null;
+  }
+
+  @override
+  Stream<DatabaseResult> unsafeWatch(
+    String query, {
+    QueryParameters? parameters,
+    Duration? throttle = const Duration(milliseconds: 30),
+    Iterable<String>? triggerOnTables,
+  }) {
+    if (!query.contains('AS visible_space')) {
+      return raw.unsafeWatch(
+        query,
+        parameters: parameters,
+        throttle: throttle,
+        triggerOnTables: triggerOnTables,
+      );
+    }
+
+    return raw
+        .unsafeWatch(
+          'SELECT 1',
+          throttle: throttle,
+          triggerOnTables: triggerOnTables,
+        )
+        .asyncMap((_) async {
+          final gate = _membershipGate;
+          if (gate != null) {
+            if (!membershipReadStarted.isCompleted) membershipReadStarted.complete();
+            await gate.future;
+          }
+          return raw.unsafeQuery(query, parameters: parameters);
+        });
+  }
+
+  @override
+  Stream<List<T>> watch<T extends TableRow>({
+    Expression? where,
+    int? limit,
+    int? offset,
+    Column? orderBy,
+    List<Column>? orderByList,
+    Include? include,
+    Duration? throttle = const Duration(milliseconds: 30),
+    Iterable<Table>? alsoTriggerOnTables,
+  }) async* {
+    final gate = _typedGate;
+    if (gate != null) {
+      if (!typedReadStarted.isCompleted) typedReadStarted.complete();
+      await gate.future;
+    }
+
+    yield* raw.watch<T>(
+      where: where,
+      limit: limit,
+      offset: offset,
+      orderBy: orderBy,
+      orderByList: orderByList,
+      include: include,
+      throttle: throttle,
+      alsoTriggerOnTables: alsoTriggerOnTables,
+    );
   }
 }

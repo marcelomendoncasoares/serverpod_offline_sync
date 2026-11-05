@@ -305,6 +305,7 @@ class OfflineSyncDatabaseContext {
   }
 
   _CrdtSchema? _schema;
+  Map<int, String>? _tableNamesById;
   Future<_CrdtSchema>? _schemaFuture;
   Future<void>? _projectionRebuildFuture;
   var _registryChanged = false;
@@ -320,7 +321,11 @@ class OfflineSyncDatabaseContext {
 
     final schemaFuture = _schemaFuture ??= _loadSchema(session);
     try {
-      _schema = await schemaFuture;
+      final schema = await schemaFuture;
+      _tableNamesById = {
+        for (final entry in schema.entries) entry.value.$1: entry.key,
+      };
+      _schema = schema;
     } catch (_) {
       if (identical(_schemaFuture, schemaFuture)) {
         _schemaFuture = null;
@@ -380,14 +385,7 @@ class OfflineSyncDatabaseContext {
 
   /// Resolves a cached schema identity without requiring initialization.
   @internal
-  String? tableNameForId(int id) {
-    for (final entry
-        in _schema?.entries ??
-            <MapEntry<String, (int, Map<String, CrdtSchemaColumn>)>>[]) {
-      if (entry.value.$1 == id) return entry.key;
-    }
-    return null;
-  }
+  String? tableNameForId(int id) => _tableNamesById?[id];
 
   /// Synced tables by table name.
   @internal

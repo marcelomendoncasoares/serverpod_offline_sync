@@ -110,23 +110,61 @@ class NativeWatchEffects {
     effects.tables.addAll(tables);
   }
 
-  /// Keeps direct metadata writes conservative outside the CRDT recorder.
+  /// Bounds uncertainty for direct metadata writes to their operation lifetime.
   /// Other typed writes already have unfiltered native notification paths.
-  void untrackedWrite(Table? table, Transaction? transaction) {
-    final name = table?.tableName;
-    if (name == CrdtDataRow.t.tableName || name == CrdtDataDeleted.t.tableName) {
-      unknown(transaction);
-    }
-  }
+  Future<R> untrackedWrite<R>(
+    Table? table,
+    Transaction? transaction,
+    Future<R> Function() write,
+  ) => _statement(
+    transaction,
+    write,
+    uncertain:
+        table?.unqualifiedTableName == CrdtDataRow.t.tableName ||
+        table?.unqualifiedTableName == CrdtDataDeleted.t.tableName,
+  );
 
   /// Conservatively recognizes direct metadata SQL without parsing statements.
-  /// Matches in reads, comments, or literals can also disable filtering.
+  /// Reads, comments, and literals may also cause a temporary uncertain effect.
   /// Indirect metadata writers must explicitly disable filtering in the context.
-  void rawStatement(String query, Transaction? transaction) {
+  Future<R> rawStatement<R>(
+    String query,
+    Transaction? transaction,
+    Future<R> Function() execute,
+  ) {
     final normalized = query.toLowerCase();
-    if (normalized.contains(CrdtDataRow.t.tableName.toLowerCase()) ||
-        normalized.contains(CrdtDataDeleted.t.tableName.toLowerCase())) {
+    return _statement(
+      transaction,
+      execute,
+      uncertain:
+          normalized.contains(CrdtDataRow.t.tableName.toLowerCase()) ||
+          normalized.contains(CrdtDataDeleted.t.tableName.toLowerCase()),
+    );
+  }
+
+  Future<R> _statement<R>(
+    Transaction? transaction,
+    Future<R> Function() execute, {
+    required bool uncertain,
+  }) async {
+    if (!uncertain) return execute();
+    if (transaction != null) {
       unknown(transaction);
+      return execute();
+    }
+
+    // Standalone calls finish their autocommit (or driver-owned transaction)
+    // before returning. Seal first: the native event can arrive before then.
+    final operation = Object();
+    begin(operation);
+    unknown(operation);
+    seal(operation);
+    try {
+      return await execute();
+    } finally {
+      // Errors such as SQLite OR FAIL can retain earlier row changes. Publishing
+      // uncertainty is safe even when the statement changed nothing or rolled back.
+      committed(operation);
     }
   }
 

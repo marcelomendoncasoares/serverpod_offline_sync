@@ -530,12 +530,15 @@ class OfflineSyncDatabase implements Database {
     if (rows.isEmpty) return [];
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>(rows.first.table)) {
-      _watchEffects.untrackedWrite(rows.first.table, transaction);
-      return _delegate.insert<T>(
-        rows,
-        transaction: transaction,
-        ignoreConflicts: ignoreConflicts,
-        noReturn: noReturn,
+      return _watchEffects.untrackedWrite(
+        rows.first.table,
+        transaction,
+        () => _delegate.insert<T>(
+          rows,
+          transaction: transaction,
+          ignoreConflicts: ignoreConflicts,
+          noReturn: noReturn,
+        ),
       );
     }
     return _runTrackedWrite(
@@ -629,13 +632,17 @@ class OfflineSyncDatabase implements Database {
     if (rows.isEmpty) return [];
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>(rows.first.table)) {
-      return _delegate.upsert<T>(
-        rows,
-        conflictColumns: conflictColumns,
-        updateColumns: updateColumns,
-        updateWhere: updateWhere,
-        transaction: transaction,
-        noReturn: noReturn,
+      return _watchEffects.untrackedWrite(
+        rows.first.table,
+        transaction,
+        () => _delegate.upsert<T>(
+          rows,
+          conflictColumns: conflictColumns,
+          updateColumns: updateColumns,
+          updateWhere: updateWhere,
+          transaction: transaction,
+          noReturn: noReturn,
+        ),
       );
     }
     return _runTrackedWrite(
@@ -851,12 +858,15 @@ class OfflineSyncDatabase implements Database {
     if (rows.isEmpty) return [];
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>(rows.first.table)) {
-      _watchEffects.untrackedWrite(rows.first.table, transaction);
-      return _delegate.update<T>(
-        rows,
-        columns: columns,
-        transaction: transaction,
-        noReturn: noReturn,
+      return _watchEffects.untrackedWrite(
+        rows.first.table,
+        transaction,
+        () => _delegate.update<T>(
+          rows,
+          columns: columns,
+          transaction: transaction,
+          noReturn: noReturn,
+        ),
       );
     }
     return _runTrackedWrite(
@@ -893,11 +903,14 @@ class OfflineSyncDatabase implements Database {
   }) async {
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>(row.table)) {
-      _watchEffects.untrackedWrite(row.table, transaction);
-      return _delegate.updateRow<T>(
-        row,
-        columns: columns,
-        transaction: transaction,
+      return _watchEffects.untrackedWrite(
+        row.table,
+        transaction,
+        () => _delegate.updateRow<T>(
+          row,
+          columns: columns,
+          transaction: transaction,
+        ),
       );
     }
     return _runTrackedWrite(
@@ -992,19 +1005,19 @@ class OfflineSyncDatabase implements Database {
   }) async {
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>()) {
-      _watchEffects.untrackedWrite(
+      return _watchEffects.untrackedWrite(
         serializationManager.getTableForType(T),
         transaction,
-      );
-      return _delegate.updateWhere<T>(
-        columnValues: columnValues,
-        where: where,
-        limit: limit,
-        offset: offset,
-        orderBy: orderBy,
-        orderByList: orderByList,
-        transaction: transaction,
-        noReturn: noReturn,
+        () => _delegate.updateWhere<T>(
+          columnValues: columnValues,
+          where: where,
+          limit: limit,
+          offset: offset,
+          orderBy: orderBy,
+          orderByList: orderByList,
+          transaction: transaction,
+          noReturn: noReturn,
+        ),
       );
     }
 
@@ -1109,16 +1122,16 @@ class OfflineSyncDatabase implements Database {
   }) async {
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>()) {
-      _watchEffects.untrackedWrite(
+      return _watchEffects.untrackedWrite(
         serializationManager.getTableForType(T),
         transaction,
-      );
-      return _delegate.deleteWhere<T>(
-        where: where,
-        orderBy: orderBy,
-        orderByList: orderByList,
-        transaction: transaction,
-        noReturn: noReturn,
+        () => _delegate.deleteWhere<T>(
+          where: where,
+          orderBy: orderBy,
+          orderByList: orderByList,
+          transaction: transaction,
+          noReturn: noReturn,
+        ),
       );
     }
 
@@ -1470,12 +1483,15 @@ class OfflineSyncDatabase implements Database {
     Transaction? transaction,
     QueryParameters? parameters,
   }) async {
-    _watchEffects.rawStatement(query, transaction);
-    return _delegate.unsafeExecute(
+    return _watchEffects.rawStatement(
       query,
-      timeoutInSeconds: timeoutInSeconds,
-      transaction: transaction,
-      parameters: parameters,
+      transaction,
+      () => _delegate.unsafeExecute(
+        query,
+        timeoutInSeconds: timeoutInSeconds,
+        transaction: transaction,
+        parameters: parameters,
+      ),
     );
   }
 
@@ -1486,12 +1502,15 @@ class OfflineSyncDatabase implements Database {
     Transaction? transaction,
     QueryParameters? parameters,
   }) async {
-    _watchEffects.rawStatement(query, transaction);
-    return _delegate.unsafeQuery(
+    return _watchEffects.rawStatement(
       query,
-      timeoutInSeconds: timeoutInSeconds,
-      transaction: transaction,
-      parameters: parameters,
+      transaction,
+      () => _delegate.unsafeQuery(
+        query,
+        timeoutInSeconds: timeoutInSeconds,
+        transaction: transaction,
+        parameters: parameters,
+      ),
     );
   }
 
@@ -1501,11 +1520,14 @@ class OfflineSyncDatabase implements Database {
     int? timeoutInSeconds,
     Transaction? transaction,
   }) async {
-    _watchEffects.rawStatement(query, transaction);
-    return _delegate.unsafeSimpleExecute(
+    return _watchEffects.rawStatement(
       query,
-      timeoutInSeconds: timeoutInSeconds,
-      transaction: transaction,
+      transaction,
+      () => _delegate.unsafeSimpleExecute(
+        query,
+        timeoutInSeconds: timeoutInSeconds,
+        transaction: transaction,
+      ),
     );
   }
 
@@ -1515,11 +1537,14 @@ class OfflineSyncDatabase implements Database {
     int? timeoutInSeconds,
     Transaction? transaction,
   }) async {
-    _watchEffects.rawStatement(query, transaction);
-    return _delegate.unsafeSimpleQuery(
+    return _watchEffects.rawStatement(
       query,
-      timeoutInSeconds: timeoutInSeconds,
-      transaction: transaction,
+      transaction,
+      () => _delegate.unsafeSimpleQuery(
+        query,
+        timeoutInSeconds: timeoutInSeconds,
+        transaction: transaction,
+      ),
     );
   }
 

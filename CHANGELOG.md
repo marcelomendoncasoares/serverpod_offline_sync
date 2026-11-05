@@ -5,7 +5,10 @@
   projections, and membership changes. No triggers or notification tables are used.
   Ordinary non-synchronized table writes and raw SQL without metadata table
   names preserve metadata filtering.
-  Transactional effects are recorded after successful writes.
+  Transactional effects are recorded after successful writes. Standalone metadata
+  calls, including upserts, retain filtering after their effects are acknowledged.
+  Membership snapshots prevent missed grant/revoke changes, and schema-qualified
+  watch dependencies use SQLite's unqualified notification names.
 - feat: BREAKING. `onMergeSuccess` receives affected domain table names as its third
   argument. `mergeChanges` returns the same conservative set after commit.
   `mergeInboundBatch` returns both `syncedHlc` and `affectedTables`.
