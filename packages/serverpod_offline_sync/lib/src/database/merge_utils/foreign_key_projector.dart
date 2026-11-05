@@ -1983,13 +1983,14 @@ class CrdtForeignKeyProjector {
 
     if (toUpdate.isEmpty) return;
 
-    _context.databaseContext.recordVisibleRows(toUpdate, transaction);
     await CrdtDataRow.db.update(
       _context.databaseSession,
       toUpdate,
       columns: (t) => [t.visibility],
       transaction: transaction,
     );
+
+    _context.databaseContext.recordVisibleRows(toUpdate, transaction);
   }
 
   Future<ProjectionPlan> _materializeValues({

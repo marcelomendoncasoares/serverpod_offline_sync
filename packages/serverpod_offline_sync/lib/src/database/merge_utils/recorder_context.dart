@@ -744,13 +744,14 @@ WHERE r."spaceId" = $spaceId AND r."tblId" = $childTableId
         .toList();
     if (toUpdate.isEmpty) return;
 
-    databaseContext.recordVisibleRows(toUpdate, transaction);
     await CrdtDataRow.db.update(
       databaseSession,
       toUpdate,
       columns: (t) => [t.visibility],
       transaction: transaction,
     );
+
+    databaseContext.recordVisibleRows(toUpdate, transaction);
   }
 
   Future<void> applyRowVisibilityFromUserTombstone(
@@ -1123,7 +1124,6 @@ WHERE (${domainColumnPredicate('spaceId', spaceId)})
   ) async {
     if (rowIds.isEmpty || updates.isEmpty) return;
 
-    databaseContext.watchEffects.record(transaction, {tableName});
     final assignments = updates.entries
         .map(
           (e) =>
@@ -1140,6 +1140,8 @@ WHERE "id" IN (${rowIds.sqlLiteralList()})
 ''',
       transaction: transaction,
     );
+
+    databaseContext.watchEffects.record(transaction, {tableName});
   }
 
   /// Materializes distinct authored values after merge ownership and conflict

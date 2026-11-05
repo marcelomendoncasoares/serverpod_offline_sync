@@ -32,6 +32,11 @@ Failed transactions discard their sets. Explicit cancellation can leave a
 conservative version advance because the public transaction interface does not
 report cancellation; it does not publish a watch event or expose rolled-back rows.
 
+Internal transactional writes record their affected tables after the awaited SQL
+succeeds, before the owning callback returns and its effects are sealed. Direct
+metadata fallbacks stay before execution because those public calls may
+autocommit and notify before their Futures complete.
+
 Each query captures versions before reading and acknowledges that exact snapshot
 only after the typed query and included-list loading succeed. Changes during a
 query, throttle window, or subscription pause remain eligible. The cache never
