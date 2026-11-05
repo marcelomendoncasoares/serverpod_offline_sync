@@ -352,7 +352,7 @@ class _SyncSession {
         cancellation.throwIfCancelled();
         if (!spaces.accepts(entry.key)) continue;
         final mergeSet = groups[entry.key] ?? const <CrdtMergeChange>[];
-        final outcome = await engine._mergeInboundBatch(
+        final outcome = await engine.mergeInboundBatch(
           session,
           userId: userId,
           spaceId: entry.key,

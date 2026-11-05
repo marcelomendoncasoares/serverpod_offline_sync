@@ -8,6 +8,7 @@
   Transactional effects are recorded after successful writes.
 - feat: BREAKING. `onMergeSuccess` receives affected domain table names as its third
   argument. `mergeChanges` returns the same conservative set after commit.
+  `mergeInboundBatch` returns both `syncedHlc` and `affectedTables`.
 
 ## 0.0.12
 

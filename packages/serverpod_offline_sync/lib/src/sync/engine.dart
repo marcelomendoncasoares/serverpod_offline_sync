@@ -164,30 +164,11 @@ class OfflineSyncEngine {
   /// Throws if the merge fails. The sync stream should be closed so the next
   /// attempt resumes from the last persisted checkpoint.
   ///
-  /// Returns the greatest HLC synced in the batch, or `null` if the batch is
-  /// empty.
+  /// Returns the greatest HLC synced in the batch and the domain tables whose
+  /// rows or visibility may have changed. An empty batch returns a null
+  /// `syncedHlc` and an empty `affectedTables` set.
   @visibleForTesting
-  Future<Hlc?> mergeInboundBatch(
-    DatabaseSession session, {
-    required UuidValue userId,
-    required UuidValue spaceId,
-    required CrdtMergeSet mergeSet,
-    int? sourcePeerId,
-    int? receivedRevision,
-    OfflineSyncCancellation? cancellation,
-    bool requireWriteAccess = false,
-  }) async => (await _mergeInboundBatch(
-    session,
-    userId: userId,
-    spaceId: spaceId,
-    mergeSet: mergeSet,
-    sourcePeerId: sourcePeerId,
-    receivedRevision: receivedRevision,
-    cancellation: cancellation,
-    requireWriteAccess: requireWriteAccess,
-  )).syncedHlc;
-
-  Future<({Hlc? syncedHlc, Set<String> affectedTables})> _mergeInboundBatch(
+  Future<({Hlc? syncedHlc, Set<String> affectedTables})> mergeInboundBatch(
     DatabaseSession session, {
     required UuidValue userId,
     required UuidValue spaceId,
