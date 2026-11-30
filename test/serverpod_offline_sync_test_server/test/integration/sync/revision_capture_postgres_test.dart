@@ -23,6 +23,21 @@ void main() {
 
   withServerpod(
     'PostgreSQL revision capture',
+    rollbackDatabase: RollbackDatabase.disabled,
+    serverDirectory: serverDirectory,
+    configOverride: (config) => config.copyWith(
+      apiServer: ServerConfig(
+        port: 0,
+        publicHost: 'localhost',
+        publicPort: 0,
+        publicScheme: 'http',
+      ),
+      database: PostgresDatabaseConfig.embedded(
+        dataPath: '${serverDirectory.path}/postgres',
+        name: 'serverpod_test',
+        maxConnectionCount: 6,
+      ),
+    ),
     (sessionBuilder, _) {
       group('Given a pending insertion and an independent PostgreSQL writer,', () {
         late Session raw;
@@ -272,20 +287,5 @@ ANALYZE "crdt_data_tombstone";
         });
       });
     },
-    rollbackDatabase: RollbackDatabase.disabled,
-    serverDirectory: serverDirectory,
-    configOverride: (config) => config.copyWith(
-      apiServer: ServerConfig(
-        port: 0,
-        publicHost: 'localhost',
-        publicPort: 0,
-        publicScheme: 'http',
-      ),
-      database: PostgresDatabaseConfig.embedded(
-        dataPath: '${serverDirectory.path}/postgres',
-        name: 'serverpod_test',
-        maxConnectionCount: 6,
-      ),
-    ),
   );
 }
