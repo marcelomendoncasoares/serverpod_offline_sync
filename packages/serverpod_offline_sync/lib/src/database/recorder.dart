@@ -25,6 +25,7 @@ import 'merge_utils/recorder_context.dart';
 import 'merge_utils/types.dart';
 import 'merge_utils/unique_resolver.dart';
 import 'schema.dart';
+import 'session.dart';
 import 'unique_index_utils.dart';
 
 part 'merge.dart';
@@ -148,8 +149,9 @@ class OfflineSyncDatabaseContext {
       // Retain earlier candidates so a rollback can reveal a prior write.
       // A concurrent overwrite may suppress an obsolete advisory wakeup.
       try {
-        final spaces = await database.find<OfflineSyncSpace>(
-          where: OfflineSyncSpace.t.uuidSpaceId.inSet(pending.markers.keys.toSet()),
+        final spaces = await OfflineSyncSpace.db.find(
+          database.session,
+          where: (t) => t.uuidSpaceId.inSet(pending.markers.keys.toSet()),
         );
         for (final space in spaces) {
           if (pending.markers[space.uuidSpaceId]!.contains(space.lastHlc)) {
