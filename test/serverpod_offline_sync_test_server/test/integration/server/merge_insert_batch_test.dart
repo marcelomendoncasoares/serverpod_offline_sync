@@ -8,6 +8,7 @@ import 'package:clock/clock.dart';
 import 'package:serverpod/serverpod.dart';
 import 'package:serverpod_offline_sync/src/database/database.dart'
     show sourcePeerForTransaction;
+import 'package:serverpod_offline_sync/src/database/merge_utils/merge_progress.dart';
 import 'package:serverpod_offline_sync_server/serverpod_offline_sync_server.dart';
 import 'package:serverpod_offline_sync_test_server/src/generated/protocol.dart'
     as server;
@@ -661,6 +662,239 @@ DROP FUNCTION IF EXISTS skip_merge_receipt();
           );
         });
       });
+
+      group(
+        'Given stored merge metadata with a receipt at revision 5 from one of two peers,',
+        () {
+          late OfflineSyncSpace space;
+          late CrdtNode clock;
+          late OfflineSyncSpaceNode author;
+          late OfflineSyncPeer peer;
+          late OfflineSyncPeer otherPeer;
+          late Hlc later;
+
+          setUpAll(() async {
+            final user = const Uuid().v7obj();
+            peer = await OfflineSyncPeer.db.insertRow(
+              raw,
+              OfflineSyncPeer(userUuid: user, peerUuid: const Uuid().v7obj()),
+            );
+            otherPeer = await OfflineSyncPeer.db.insertRow(
+              raw,
+              OfflineSyncPeer(userUuid: user, peerUuid: const Uuid().v7obj()),
+            );
+            final authored = Hlc.now(const Uuid().v7obj());
+            await merging.db.mergeChanges(
+              [
+                _insert(
+                  user,
+                  server.City(id: const Uuid().v7obj(), name: 'writer reference'),
+                  authored,
+                ),
+              ],
+              userId: user,
+              sourcePeerId: peer.id,
+              receivedRevision: 5,
+            );
+            space = (await OfflineSyncSpace.db.findFirstRow(
+              raw,
+              where: (t) => t.uuidSpaceId.equals(user),
+            ))!;
+            clock = (await CrdtNode.db.findFirstRow(
+              raw,
+              where: (t) => t.localUserUuid.equals(user),
+            ))!;
+            author = (await OfflineSyncSpaceNode.db.findFirstRow(
+              raw,
+              where: (t) =>
+                  t.spaceId.equals(space.id) &
+                  t.node.uuidNodeId.equals(authored.nodeId),
+            ))!;
+            later = Hlc(
+              authored.datetime.add(const Duration(minutes: 1)),
+              0,
+              authored.nodeId,
+            );
+          });
+
+          // Reads the stored metadata before rolling back, so each writer starts
+          // from the same rows.
+          Future<Map<String, Object?>> storedBy(
+            MergeProgressWriter writer,
+            MergeProgress progress,
+          ) async {
+            final discard = Exception('discard stored progress');
+            late Map<String, Object?> stored;
+            try {
+              await raw.db.transaction((tx) async {
+                final error = await writer
+                    .write(progress, tx)
+                    .then<Object?>((_) => null, onError: (Object error) => error);
+                if (error != null) {
+                  stored = {'error': error.toString()};
+                  throw discard;
+                }
+                final storedSpace = (await OfflineSyncSpace.db.findById(
+                  raw,
+                  space.id!,
+                  transaction: tx,
+                ))!;
+                final receipts = await OfflineSyncPeerCheckpoint.db.find(
+                  raw,
+                  where: (t) => t.spaceId.equals(space.id),
+                  transaction: tx,
+                );
+                stored = {
+                  'author': (await OfflineSyncSpaceNode.db.findById(
+                    raw,
+                    author.id!,
+                    transaction: tx,
+                  ))!.lastReceivedHlc,
+                  'clock': (await CrdtNode.db.findById(
+                    raw,
+                    clock.id!,
+                    transaction: tx,
+                  ))!.lastHlc,
+                  'space': (storedSpace.lastHlc, storedSpace.syncRevision),
+                  'receipts': {
+                    for (final receipt in receipts) receipt.peerId: receipt.revision,
+                  },
+                };
+                throw discard;
+              });
+            } on Exception catch (error) {
+              if (!identical(error, discard)) rethrow;
+            }
+            return stored;
+          }
+
+          group(
+            'when each writer stores later clocks, the next revision and receipt 9,',
+            () {
+              late Map<String, Object?> reference;
+              late Map<String, Object?> postgres;
+
+              setUpAll(() async {
+                final progress = MergeProgress(
+                  observedClocks: [author.copyWith(lastReceivedHlc: later)],
+                  clock: clock.copyWith(lastHlc: later),
+                  spaces: [
+                    space.copyWith(
+                      lastHlc: later,
+                      syncRevision: space.syncRevision + 1,
+                    ),
+                  ],
+                  receipt: OfflineSyncPeerCheckpoint(
+                    spaceId: space.id!,
+                    peerId: peer.id!,
+                    revision: 9,
+                  ),
+                );
+                reference = await storedBy(OrmMergeProgressWriter(raw), progress);
+                postgres = await storedBy(PostgresMergeProgressWriter(raw), progress);
+              });
+
+              test('then both writers store the same rows.', () {
+                expect(postgres, reference);
+              });
+
+              test(
+                'then the rows hold the later clocks, the next revision and receipt 9.',
+                () {
+                  expect(reference, {
+                    'author': later,
+                    'clock': later,
+                    'space': (later, space.syncRevision + 1),
+                    'receipts': {peer.id: 9},
+                  });
+                },
+              );
+            },
+          );
+
+          group('when each writer stores receipt 3 from the same peer,', () {
+            late Map<String, Object?> reference;
+            late Map<String, Object?> postgres;
+
+            setUpAll(() async {
+              final progress = MergeProgress(
+                receipt: OfflineSyncPeerCheckpoint(
+                  spaceId: space.id!,
+                  peerId: peer.id!,
+                  revision: 3,
+                ),
+              );
+              reference = await storedBy(OrmMergeProgressWriter(raw), progress);
+              postgres = await storedBy(PostgresMergeProgressWriter(raw), progress);
+            });
+
+            test('then both writers store the same rows.', () {
+              expect(postgres, reference);
+            });
+
+            test('then the receipt stays at revision 5.', () {
+              expect(reference['receipts'], {peer.id: 5});
+            });
+          });
+
+          group('when each writer stores receipt 2 from the other peer,', () {
+            late Map<String, Object?> reference;
+            late Map<String, Object?> postgres;
+
+            setUpAll(() async {
+              final progress = MergeProgress(
+                receipt: OfflineSyncPeerCheckpoint(
+                  spaceId: space.id!,
+                  peerId: otherPeer.id!,
+                  revision: 2,
+                ),
+              );
+              reference = await storedBy(OrmMergeProgressWriter(raw), progress);
+              postgres = await storedBy(PostgresMergeProgressWriter(raw), progress);
+            });
+
+            test('then both writers store the same rows.', () {
+              expect(postgres, reference);
+            });
+
+            test(
+              'then the other peer gets its first receipt beside the stored one.',
+              () {
+                expect(reference['receipts'], {peer.id: 5, otherPeer.id: 2});
+              },
+            );
+          });
+
+          group(
+            'when each writer stores a clock for an author row that does not exist,',
+            () {
+              late Map<String, Object?> reference;
+              late Map<String, Object?> postgres;
+
+              setUpAll(() async {
+                final progress = MergeProgress(
+                  observedClocks: [
+                    author.copyWith(id: 2147483647, lastReceivedHlc: later),
+                  ],
+                );
+                reference = await storedBy(OrmMergeProgressWriter(raw), progress);
+                postgres = await storedBy(PostgresMergeProgressWriter(raw), progress);
+              });
+
+              test('then both writers fail the same way.', () {
+                expect(postgres, reference);
+              });
+
+              test('then the failure reports missing metadata.', () {
+                expect(reference, {
+                  'error':
+                      'Bad state: Missing metadata while persisting merge progress.',
+                });
+              });
+            },
+          );
+        },
+      );
 
       group('Given a peer and a prepared recorder for a new space,', () {
         late UuidValue user;
@@ -1632,9 +1866,7 @@ class _MergeMetadataDatabase extends QueryCountingDatabase {
     Transaction? transaction,
     bool noReturn = false,
   }) {
-    if (T == CrdtNode || T == OfflineSyncSpace || T == OfflineSyncSpaceNode) {
-      separateMetadataWrites++;
-    }
+    if (_isMergeMetadata<T>()) separateMetadataWrites++;
     return super.updateWhere<T>(
       columnValues: columnValues,
       where: where,
@@ -1647,4 +1879,46 @@ class _MergeMetadataDatabase extends QueryCountingDatabase {
       noReturn: noReturn,
     );
   }
+
+  @override
+  Future<List<T>> update<T extends TableRow>(
+    List<T> rows, {
+    List<Column>? columns,
+    Transaction? transaction,
+    bool noReturn = false,
+  }) {
+    if (_isMergeMetadata<T>()) separateMetadataWrites++;
+    return super.update<T>(
+      rows,
+      columns: columns,
+      transaction: transaction,
+      noReturn: noReturn,
+    );
+  }
+
+  @override
+  Future<List<T>> upsert<T extends TableRow>(
+    List<T> rows, {
+    required List<Column> conflictColumns,
+    List<Column>? updateColumns,
+    Expression? updateWhere,
+    Transaction? transaction,
+    bool noReturn = false,
+  }) {
+    if (_isMergeMetadata<T>()) separateMetadataWrites++;
+    return super.upsert<T>(
+      rows,
+      conflictColumns: conflictColumns,
+      updateColumns: updateColumns,
+      updateWhere: updateWhere,
+      transaction: transaction,
+      noReturn: noReturn,
+    );
+  }
+
+  bool _isMergeMetadata<T>() =>
+      T == CrdtNode ||
+      T == OfflineSyncSpace ||
+      T == OfflineSyncSpaceNode ||
+      T == OfflineSyncPeerCheckpoint;
 }

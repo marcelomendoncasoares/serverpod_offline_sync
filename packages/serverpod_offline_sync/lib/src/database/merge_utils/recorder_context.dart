@@ -12,6 +12,7 @@ import '../recorder.dart';
 import '../session.dart';
 import '../unique_index_utils.dart';
 import 'database_helpers.dart';
+import 'merge_progress.dart';
 import 'types.dart';
 
 /// Whether a foreign key target row is absent, visible, or hidden.
@@ -77,6 +78,13 @@ class CrdtRecorderContext {
 
   /// A plain session over [database] for metadata queries.
   late final DatabaseSession databaseSession = database.session;
+
+  /// PostgreSQL stores merge progress in one statement; elsewhere the reference
+  /// writer issues one ORM write per table with the same effect.
+  late final MergeProgressWriter _mergeProgress =
+      database.dialect == DatabaseDialect.postgres
+      ? PostgresMergeProgressWriter(databaseSession)
+      : OrmMergeProgressWriter(databaseSession);
 
   /// Manages [OfflineSyncSpace] rows and their cache.
   late final OfflineSyncSpaceManager spaceManager = OfflineSyncSpaceManager(
@@ -246,22 +254,8 @@ class CrdtRecorderContext {
   int? sourcePeerIdFor(Transaction transaction) =>
       sourcePeerForTransaction[transaction];
 
-  /// The receipt write folded into PostgreSQL's single merge-progress round trip.
-  /// Unlike a filtered upsert, the `CASE` touches the row even for a lower bound,
-  /// so its `RETURNING` count stays fixed while the receipt never moves back.
-  String _receivedRevisionSql(
-    ({int peerId, int revision}) receipt,
-    Transaction transaction,
-  ) =>
-      '''INSERT INTO "offline_sync_peer_checkpoints" ("spaceId", "peerId", "revision")
-VALUES (${spaceIdFor(transaction)}, ${receipt.peerId}, ${receipt.revision})
-ON CONFLICT ("spaceId", "peerId") DO UPDATE SET "revision" =
-CASE WHEN excluded."revision" > "offline_sync_peer_checkpoints"."revision"
-THEN excluded."revision" ELSE "offline_sync_peer_checkpoints"."revision" END''';
-
-  /// Stores the complete peer receipt, observed author clocks and local revision
-  /// in the merge's transaction. PostgreSQL combines their final writes; SQLite
-  /// keeps its ordinary statements within the same atomic transaction.
+  /// Stores the observed author clocks, the applying user's clock, the local
+  /// revision and the sender's complete receipt in the merge's transaction.
   Future<void> persistMergeProgress(
     List<OfflineSyncSpaceNode> progress,
     Transaction transaction, {
@@ -269,7 +263,8 @@ THEN excluded."revision" ELSE "offline_sync_peer_checkpoints"."revision" END''';
   }) async {
     final receipt = receivedRevision == null
         ? null
-        : (
+        : OfflineSyncPeerCheckpoint(
+            spaceId: spaceIdFor(transaction),
             peerId:
                 sourcePeerIdFor(transaction) ??
                 (throw StateError(
@@ -277,119 +272,12 @@ THEN excluded."revision" ELSE "offline_sync_peer_checkpoints"."revision" END''';
                 )),
             revision: receivedRevision,
           );
-    if (database.dialect == DatabaseDialect.postgres) {
-      await _persistUserClock(
-        _userClockFor(transaction),
-        transaction,
-        receivedProgress: progress,
-        receivedReceipt: receipt,
-      );
-    } else {
-      if (progress.isNotEmpty) {
-        await OfflineSyncSpaceNode.db.update(
-          databaseSession,
-          progress,
-          columns: (t) => [t.lastReceivedHlc],
-          transaction: transaction,
-        );
-      }
-      if (receipt != null) {
-        await OfflineSyncPeerCheckpoint.db.upsert(
-          databaseSession,
-          [
-            OfflineSyncPeerCheckpoint(
-              spaceId: spaceIdFor(transaction),
-              peerId: receipt.peerId,
-              revision: receipt.revision,
-            ),
-          ],
-          conflictColumns: (t) => [t.spaceId, t.peerId],
-          updateColumns: (t) => [t.revision],
-          // Merges from one peer can commit out of bound order; never move back.
-          updateWhere: (t) => t.revision < receipt.revision,
-          transaction: transaction,
-          noReturn: true,
-        );
-      }
-    }
-  }
-
-  /// Writes distinct metadata tables in one PostgreSQL round trip. The CTEs do
-  /// not read one another, so their execution order is deliberately irrelevant.
-  Future<void> _writeMergeProgress(
-    _UserClock userClock,
-    List<OfflineSyncSpaceNode> progress,
-    List<OfflineSyncSpace> spaces,
-    Transaction transaction, {
-    required bool writeClock,
-    ({int peerId, int revision})? receipt,
-  }) async {
-    final updates = <String>[];
-    final expectedCounts = <int>[];
-    if (progress.isNotEmpty) {
-      final values = progress
-          .map((node) {
-            final hlc = ValueEncoder.instance.encodeColumnValue(
-              OfflineSyncSpaceNode.t.lastReceivedHlc,
-              node.lastReceivedHlc,
-            );
-            return '(${node.id!}::bigint, $hlc::jsonb)';
-          })
-          .join(', ');
-      updates.add('''UPDATE "offline_sync_space_nodes" AS target
-SET "lastReceivedHlc" = incoming.hlc
-FROM (VALUES $values) AS incoming(id, hlc)
-WHERE target."id" = incoming.id RETURNING target."id"''');
-      expectedCounts.add(progress.length);
-    }
-    if (writeClock) {
-      final hlc = ValueEncoder.instance.encodeColumnValue(
-        CrdtNode.t.lastHlc,
-        userClock.node.lastHlc,
-      );
-      updates.add('''UPDATE "crdt_nodes" SET "lastHlc" = $hlc
-WHERE "id" = ${userClock.node.id!} RETURNING "id"''');
-      expectedCounts.add(1);
-    }
-    if (spaces.isNotEmpty) {
-      final values = spaces
-          .map((space) {
-            final hlc = ValueEncoder.instance.encodeColumnValue(
-              OfflineSyncSpace.t.lastHlc,
-              space.lastHlc,
-            );
-            return '(${space.id!}::bigint, $hlc::jsonb, '
-                '${space.syncRevision}::bigint)';
-          })
-          .join(', ');
-      updates.add('''UPDATE "offline_sync_spaces" AS target
-SET "lastHlc" = incoming.hlc, "syncRevision" = incoming.revision
-FROM (VALUES $values) AS incoming(id, hlc, revision)
-WHERE target."id" = incoming.id RETURNING target."id"''');
-      expectedCounts.add(spaces.length);
-    }
-    if (receipt != null) {
-      updates.add('${_receivedRevisionSql(receipt, transaction)} RETURNING "id"');
-      expectedCounts.add(1);
-    }
-    if (updates.isEmpty) return;
-
-    final clauses = [
-      for (final (index, sql) in updates.indexed) 'u$index AS ($sql)',
-    ].join(',\n');
-    final counts = [
-      for (var index = 0; index < updates.length; index++)
-        '(SELECT COUNT(*) FROM u$index)',
-    ].join(', ');
-    final result = await database.unsafeQuery(
-      'WITH $clauses SELECT $counts',
-      transaction: transaction,
+    await _persistUserClock(
+      _userClockFor(transaction),
+      transaction,
+      receivedProgress: progress,
+      receivedReceipt: receipt,
     );
-    for (var index = 0; index < expectedCounts.length; index++) {
-      if (result.single[index] != expectedCounts[index]) {
-        throw StateError('Missing metadata while persisting merge progress.');
-      }
-    }
   }
 
   /// Stores the clock and the high-water mark of each space it was used in,
@@ -398,7 +286,7 @@ WHERE target."id" = incoming.id RETURNING target."id"''');
     _UserClock userClock,
     Transaction transaction, {
     List<OfflineSyncSpaceNode>? receivedProgress,
-    ({int peerId, int revision})? receivedReceipt,
+    OfflineSyncPeerCheckpoint? receivedReceipt,
   }) async {
     final lastHlc = userClock.node.lastHlc;
     final clockUsed =
@@ -431,13 +319,14 @@ WHERE target."id" = incoming.id RETURNING target."id"''');
     }
 
     if (receivedProgress != null) {
-      await _writeMergeProgress(
-        userClock,
-        receivedProgress,
-        spaces,
+      await _mergeProgress.write(
+        MergeProgress(
+          observedClocks: receivedProgress,
+          clock: writeClock ? userClock.node : null,
+          spaces: spaces,
+          receipt: receivedReceipt,
+        ),
         transaction,
-        writeClock: writeClock,
-        receipt: receivedReceipt,
       );
     } else {
       if (writeClock) {
