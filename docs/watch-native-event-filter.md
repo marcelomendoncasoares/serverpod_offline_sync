@@ -38,9 +38,11 @@ conservative version advance because the public transaction interface does not
 report cancellation; it does not publish a watch event or expose rolled-back rows.
 
 Internal transactional writes record their affected tables after the awaited SQL
-succeeds, before the owning callback returns and its effects are sealed. Direct
-metadata fallbacks wrap the delegate call because those public calls may
-autocommit and notify before their Futures complete. A standalone call registers
+succeeds, before the owning callback returns and its effects are sealed. Calls
+that Offline Sync passes through without tracking go through
+`WatchAwareDatabase`, a `Database` wrapping the delegate. It marks direct
+metadata writes before calling the delegate because those calls may autocommit
+and notify before their Futures complete. A standalone call registers
 a sealed, uncertain operation before invoking the delegate and publishes its
 uncertainty version when the call finishes. Errors also advance uncertainty:
 SQLite conflict modes such as `OR FAIL` may retain earlier row changes. This can
@@ -58,8 +60,10 @@ in the cache. This is safe: conservative reruns are permitted.
 ## Coverage boundary and fallback
 
 Ordinary inserts, updates, deletes, merges, and projection rebuilds run inside
-Offline Sync's observed transaction boundaries. Arbitrary application transaction
-callbacks are marked uncertain because they can also use the raw delegate.
+Offline Sync's observed transaction boundaries. The shared transaction runner
+marks a transaction uncertain unless its caller records every write, so
+arbitrary application transaction callbacks are uncertain: they can also use the
+raw delegate.
 Their uncertainty survives until commit and is acknowledged like a table version.
 
 Typed writes to non-synchronized tables need no effect bookkeeping: their native
@@ -114,7 +118,8 @@ Domain writes retain native table-level behavior, so same-value writes and some 
 savepoint notifications can cause extra queries. Domain and metadata events
 can also cause separate reruns when throttling is disabled.
 
-The main database methods delegate transaction/savepoint bookkeeping to one
-helper. The tradeoff for avoiding an ORM or driver extension is reduced filtering
-precision for unobserved transaction lifetimes and an explicit configuration for
-writers that bypass the wrapper.
+`OfflineSyncDatabase` keeps this bookkeeping out of its methods: transactions
+and savepoints use the shared context's helpers, and pass-through calls go
+through `WatchAwareDatabase`. The tradeoff for avoiding an ORM or driver
+extension is reduced filtering precision for unobserved transaction lifetimes
+and an explicit configuration for writers that bypass the wrapper.

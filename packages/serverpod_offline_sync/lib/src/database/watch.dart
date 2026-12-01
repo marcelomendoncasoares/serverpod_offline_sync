@@ -57,7 +57,7 @@ extension _OfflineSyncDatabaseWatch on OfflineSyncDatabase {
     final stream = tracked.isEmpty || dialect != DatabaseDialect.sqlite
         ? query(throttle: throttle)
         : _watchNativeQueries(
-            effects: _watchEffects,
+            effects: _context.watchEffects,
             dependencies: tracked,
             domainChanges: notifications({
               ...dependencies.map((table) => table.unqualifiedTableName),

@@ -143,15 +143,16 @@ class OfflineSyncDatabaseContext {
   }
 
   /// Publishes coalesced hints only after the database transaction completes.
-  /// Its watch effects are sealed before commit and published after it;
-  /// [uncertain] marks writes the transaction cannot classify.
+  /// Its watch effects are sealed before commit and published after it. Every
+  /// watch queries again after an [uncertain] transaction; pass false only
+  /// when each write in [action] records the tables it changes.
   @internal
   Future<R> runTransaction<R>(
     Database database,
     TransactionFunction<R> action, {
     TransactionSettings? settings,
     bool verifySavepoints = false,
-    bool uncertain = false,
+    bool uncertain = true,
   }) async {
     final changed = <UuidValue, int>{};
     final pending = _TransactionSpaceChanges(verifySavepoints: verifySavepoints);

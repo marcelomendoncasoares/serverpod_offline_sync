@@ -1,8 +1,6 @@
 import 'package:meta/meta.dart';
 import 'package:serverpod_database/serverpod_database.dart';
 
-import '../generated/data/deleted.dart';
-import '../generated/data/row.dart';
 import '../sync/diagnostics.dart';
 
 /// In-memory semantic information accompanying native SQLite notifications.
@@ -108,64 +106,6 @@ class NativeWatchEffects {
     }
 
     effects.tables.addAll(tables);
-  }
-
-  /// Bounds uncertainty for direct metadata writes to their operation lifetime.
-  /// Other typed writes already have unfiltered native notification paths.
-  Future<R> untrackedWrite<R>(
-    Table? table,
-    Transaction? transaction,
-    Future<R> Function() write,
-  ) => _statement(
-    transaction,
-    write,
-    uncertain:
-        table?.unqualifiedTableName == CrdtDataRow.t.tableName ||
-        table?.unqualifiedTableName == CrdtDataDeleted.t.tableName,
-  );
-
-  /// Conservatively recognizes direct metadata SQL without parsing statements.
-  /// Reads, comments, and literals may also cause a temporary uncertain effect.
-  /// Indirect metadata writers must explicitly disable filtering in the context.
-  Future<R> rawStatement<R>(
-    String query,
-    Transaction? transaction,
-    Future<R> Function() execute,
-  ) {
-    final normalized = query.toLowerCase();
-    return _statement(
-      transaction,
-      execute,
-      uncertain:
-          normalized.contains(CrdtDataRow.t.tableName.toLowerCase()) ||
-          normalized.contains(CrdtDataDeleted.t.tableName.toLowerCase()),
-    );
-  }
-
-  Future<R> _statement<R>(
-    Transaction? transaction,
-    Future<R> Function() execute, {
-    required bool uncertain,
-  }) async {
-    if (!uncertain) return execute();
-    if (transaction != null) {
-      unknown(transaction);
-      return execute();
-    }
-
-    // Standalone calls finish their autocommit (or driver-owned transaction)
-    // before returning. Seal first: the native event can arrive before then.
-    final operation = Object();
-    begin(operation);
-    unknown(operation);
-    seal(operation);
-    try {
-      return await execute();
-    } finally {
-      // Errors such as SQLite OR FAIL can retain earlier row changes. Publishing
-      // uncertainty is safe even when the statement changed nothing or rolled back.
-      committed(operation);
-    }
   }
 
   /// Records an unclassified write without erasing earlier classifications.

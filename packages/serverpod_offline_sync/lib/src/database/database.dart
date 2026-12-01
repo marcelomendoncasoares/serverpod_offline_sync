@@ -25,6 +25,7 @@ import 'native_watch_effects.dart';
 import 'recorder.dart';
 import 'session.dart';
 import 'tombstone.dart';
+import 'watch_aware_database.dart';
 
 part 'space.dart';
 part 'space_transaction.dart';
@@ -93,13 +94,13 @@ class OfflineSyncDatabase implements Database {
          _delegate,
          context: _context,
          persistentUserId: persistentUserId,
-       ) {
-    _context.bindWatchEffects(_delegate);
-  }
-
-  NativeWatchEffects get _watchEffects => _context.watchEffects;
+       ),
+       _passThrough = WatchAwareDatabase(_delegate, _context);
 
   final Database _delegate;
+
+  /// Receives the calls Offline Sync passes through without tracking.
+  final Database _passThrough;
   final OfflineSyncDatabaseContext _context;
   final List<Table> _syncTables;
   final int _syncBatchSize;
@@ -233,7 +234,7 @@ class OfflineSyncDatabase implements Database {
               } finally {
                 sourcePeerForTransaction.remove(tx);
               }
-              return _watchEffects.affectedTables(tx);
+              return _context.watchEffects.affectedTables(tx);
             },
             authoring: false,
             cancellation: cancellation,
@@ -504,6 +505,7 @@ class OfflineSyncDatabase implements Database {
           await _recorder.lockUserClock(tx);
           return action(tx);
         }),
+        uncertain: false,
       );
     }
 
@@ -512,7 +514,7 @@ class OfflineSyncDatabase implements Database {
     final storesOwnClock = !_recorder.hasActiveUserClock(transaction);
     return _recorder.withUserClock(transaction, (tx) async {
       await _recorder.lockUserClock(tx);
-      return _watchEffects.isolate(_delegate, tx, (tx) async {
+      return _context.watchEffects.isolate(_delegate, tx, (tx) async {
         final result = await action(tx);
         if (storesOwnClock) await _recorder.persistUserClock(tx);
         return result;
@@ -530,15 +532,11 @@ class OfflineSyncDatabase implements Database {
     if (rows.isEmpty) return [];
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>(rows.first.table)) {
-      return _watchEffects.untrackedWrite(
-        rows.first.table,
-        transaction,
-        () => _delegate.insert<T>(
-          rows,
-          transaction: transaction,
-          ignoreConflicts: ignoreConflicts,
-          noReturn: noReturn,
-        ),
+      return _passThrough.insert<T>(
+        rows,
+        transaction: transaction,
+        ignoreConflicts: ignoreConflicts,
+        noReturn: noReturn,
       );
     }
     return _runTrackedWrite(
@@ -632,17 +630,13 @@ class OfflineSyncDatabase implements Database {
     if (rows.isEmpty) return [];
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>(rows.first.table)) {
-      return _watchEffects.untrackedWrite(
-        rows.first.table,
-        transaction,
-        () => _delegate.upsert<T>(
-          rows,
-          conflictColumns: conflictColumns,
-          updateColumns: updateColumns,
-          updateWhere: updateWhere,
-          transaction: transaction,
-          noReturn: noReturn,
-        ),
+      return _passThrough.upsert<T>(
+        rows,
+        conflictColumns: conflictColumns,
+        updateColumns: updateColumns,
+        updateWhere: updateWhere,
+        transaction: transaction,
+        noReturn: noReturn,
       );
     }
     return _runTrackedWrite(
@@ -858,15 +852,11 @@ class OfflineSyncDatabase implements Database {
     if (rows.isEmpty) return [];
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>(rows.first.table)) {
-      return _watchEffects.untrackedWrite(
-        rows.first.table,
-        transaction,
-        () => _delegate.update<T>(
-          rows,
-          columns: columns,
-          transaction: transaction,
-          noReturn: noReturn,
-        ),
+      return _passThrough.update<T>(
+        rows,
+        columns: columns,
+        transaction: transaction,
+        noReturn: noReturn,
       );
     }
     return _runTrackedWrite(
@@ -903,14 +893,10 @@ class OfflineSyncDatabase implements Database {
   }) async {
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>(row.table)) {
-      return _watchEffects.untrackedWrite(
-        row.table,
-        transaction,
-        () => _delegate.updateRow<T>(
-          row,
-          columns: columns,
-          transaction: transaction,
-        ),
+      return _passThrough.updateRow<T>(
+        row,
+        columns: columns,
+        transaction: transaction,
       );
     }
     return _runTrackedWrite(
@@ -1005,19 +991,15 @@ class OfflineSyncDatabase implements Database {
   }) async {
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>()) {
-      return _watchEffects.untrackedWrite(
-        serializationManager.getTableForType(T),
-        transaction,
-        () => _delegate.updateWhere<T>(
-          columnValues: columnValues,
-          where: where,
-          limit: limit,
-          offset: offset,
-          orderBy: orderBy,
-          orderByList: orderByList,
-          transaction: transaction,
-          noReturn: noReturn,
-        ),
+      return _passThrough.updateWhere<T>(
+        columnValues: columnValues,
+        where: where,
+        limit: limit,
+        offset: offset,
+        orderBy: orderBy,
+        orderByList: orderByList,
+        transaction: transaction,
+        noReturn: noReturn,
       );
     }
 
@@ -1122,16 +1104,12 @@ class OfflineSyncDatabase implements Database {
   }) async {
     await _ensureInitialized();
     if (!_recorder.isCrdtTracked<T>()) {
-      return _watchEffects.untrackedWrite(
-        serializationManager.getTableForType(T),
-        transaction,
-        () => _delegate.deleteWhere<T>(
-          where: where,
-          orderBy: orderBy,
-          orderByList: orderByList,
-          transaction: transaction,
-          noReturn: noReturn,
-        ),
+      return _passThrough.deleteWhere<T>(
+        where: where,
+        orderBy: orderBy,
+        orderByList: orderByList,
+        transaction: transaction,
+        noReturn: noReturn,
       );
     }
 
@@ -1215,7 +1193,6 @@ class OfflineSyncDatabase implements Database {
       transactionFunction,
       settings: settings,
       verifySavepoints: true,
-      uncertain: true,
     );
   }
 
@@ -1321,47 +1298,42 @@ class OfflineSyncDatabase implements Database {
       await _recorder.ensureParticipation(space, clockNode);
     }
 
-    return _context.runTransaction(
-      _delegate,
-      (tx) async {
-        OfflineSyncSpacesTransaction? spaces;
-        userForTransaction[tx] = userId;
-        clockNodeForTransaction[tx] = clockNode;
-        try {
-          return await _recorder.withUserClock(tx, (tx) async {
-            await _recorder.lockUserClockInSpaces(
-              tx,
-              preparedSpaces.values.map((space) => space.id!),
-            );
-            final context = spaces = OfflineSyncSpacesTransaction._(
-              this,
-              userId,
-              tx,
-              preparedSpaces,
-            );
-            try {
-              final result = await action(context);
-              context._assertActive();
-              if (context._activeScopes.isNotEmpty) {
-                throw StateError('Await every runForSpace call before returning.');
-              }
-              return result;
-            } finally {
-              // Clock storage can yield after the callback returns. Expire the
-              // context before that work so late scopes cannot outlive its clock.
-              context._close();
+    return _context.runTransaction(_delegate, (tx) async {
+      OfflineSyncSpacesTransaction? spaces;
+      userForTransaction[tx] = userId;
+      clockNodeForTransaction[tx] = clockNode;
+      try {
+        return await _recorder.withUserClock(tx, (tx) async {
+          await _recorder.lockUserClockInSpaces(
+            tx,
+            preparedSpaces.values.map((space) => space.id!),
+          );
+          final context = spaces = OfflineSyncSpacesTransaction._(
+            this,
+            userId,
+            tx,
+            preparedSpaces,
+          );
+          try {
+            final result = await action(context);
+            context._assertActive();
+            if (context._activeScopes.isNotEmpty) {
+              throw StateError('Await every runForSpace call before returning.');
             }
-          });
-        } finally {
-          spaces?._close();
-          spaceForTransaction.remove(tx);
-          userForTransaction.remove(tx);
-          clockNodeForTransaction.remove(tx);
-        }
-      },
-      settings: settings,
-      uncertain: true,
-    );
+            return result;
+          } finally {
+            // Clock storage can yield after the callback returns. Expire the
+            // context before that work so late scopes cannot outlive its clock.
+            context._close();
+          }
+        });
+      } finally {
+        spaces?._close();
+        spaceForTransaction.remove(tx);
+        userForTransaction.remove(tx);
+        clockNodeForTransaction.remove(tx);
+      }
+    }, settings: settings);
   }
 
   Future<R> _runBound<R>(
@@ -1483,15 +1455,11 @@ class OfflineSyncDatabase implements Database {
     Transaction? transaction,
     QueryParameters? parameters,
   }) async {
-    return _watchEffects.rawStatement(
+    return _passThrough.unsafeExecute(
       query,
-      transaction,
-      () => _delegate.unsafeExecute(
-        query,
-        timeoutInSeconds: timeoutInSeconds,
-        transaction: transaction,
-        parameters: parameters,
-      ),
+      timeoutInSeconds: timeoutInSeconds,
+      transaction: transaction,
+      parameters: parameters,
     );
   }
 
@@ -1502,15 +1470,11 @@ class OfflineSyncDatabase implements Database {
     Transaction? transaction,
     QueryParameters? parameters,
   }) async {
-    return _watchEffects.rawStatement(
+    return _passThrough.unsafeQuery(
       query,
-      transaction,
-      () => _delegate.unsafeQuery(
-        query,
-        timeoutInSeconds: timeoutInSeconds,
-        transaction: transaction,
-        parameters: parameters,
-      ),
+      timeoutInSeconds: timeoutInSeconds,
+      transaction: transaction,
+      parameters: parameters,
     );
   }
 
@@ -1520,14 +1484,10 @@ class OfflineSyncDatabase implements Database {
     int? timeoutInSeconds,
     Transaction? transaction,
   }) async {
-    return _watchEffects.rawStatement(
+    return _passThrough.unsafeSimpleExecute(
       query,
-      transaction,
-      () => _delegate.unsafeSimpleExecute(
-        query,
-        timeoutInSeconds: timeoutInSeconds,
-        transaction: transaction,
-      ),
+      timeoutInSeconds: timeoutInSeconds,
+      transaction: transaction,
     );
   }
 
@@ -1537,14 +1497,10 @@ class OfflineSyncDatabase implements Database {
     int? timeoutInSeconds,
     Transaction? transaction,
   }) async {
-    return _watchEffects.rawStatement(
+    return _passThrough.unsafeSimpleQuery(
       query,
-      transaction,
-      () => _delegate.unsafeSimpleQuery(
-        query,
-        timeoutInSeconds: timeoutInSeconds,
-        transaction: transaction,
-      ),
+      timeoutInSeconds: timeoutInSeconds,
+      transaction: transaction,
     );
   }
 
