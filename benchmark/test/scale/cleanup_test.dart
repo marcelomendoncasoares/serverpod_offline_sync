@@ -13,6 +13,7 @@ import 'package:test/test.dart';
 void main() {
   late Directory scratch;
   late String root;
+  late String driver;
 
   setUpAll(() async {
     scratch = await Directory.systemTemp.createTemp('scale-cleanup-test-');
@@ -20,6 +21,23 @@ void main() {
       Uri.parse('package:serverpod_offline_sync_benchmark/scale/runner.dart'),
     );
     root = p.normalize(p.join(File.fromUri(library!).parent.path, '../../..'));
+
+    // One native build serves every scenario, and the coordinator starts its
+    // worker from the same executable, so each scenario's minute is spent on
+    // the run rather than on compiling it.
+    driver = p.join(scratch.path, 'scale_cleanup_driver');
+    final compiled = await Process.run(Platform.resolvedExecutable, [
+      'compile',
+      'exe',
+      'benchmark/test/scale/fixtures/scale_cleanup_driver.dart',
+      '--output',
+      driver,
+    ], workingDirectory: root);
+    if (compiled.exitCode != 0) {
+      throw StateError(
+        'Compiling the cleanup driver failed:\n${compiled.stdout}\n${compiled.stderr}',
+      );
+    }
   });
 
   tearDownAll(() async {
@@ -38,7 +56,7 @@ void main() {
 
     group('when the scale coordinator reaches its cleanup deadline,', () {
       setUpAll(() async {
-        result = await _runScaleFixture(root, scratch, 'stream-leak', metrics);
+        result = await _runScaleFixture(driver, root, scratch, 'stream-leak', metrics);
       });
 
       test('then it fails despite successful verification and worker closure.', () {
@@ -75,7 +93,13 @@ void main() {
 
     group('when the scale coordinator reaches its cleanup deadline,', () {
       setUpAll(() async {
-        result = await _runScaleFixture(root, scratch, 'transaction-leak', metrics);
+        result = await _runScaleFixture(
+          driver,
+          root,
+          scratch,
+          'transaction-leak',
+          metrics,
+        );
       });
 
       test('then zero open streams are insufficient for a passing run.', () {
@@ -99,7 +123,13 @@ void main() {
     group('when the scale coordinator observes the later clean sample,', () {
       setUpAll(() async {
         // Preflight plus five phase-boundary samples precede afterClose.
-        result = await _runScaleFixture(root, scratch, 'eventual-cleanup', metrics);
+        result = await _runScaleFixture(
+          driver,
+          root,
+          scratch,
+          'eventual-cleanup',
+          metrics,
+        );
       });
 
       test('then the run passes with the final clean metrics retained.', () {
@@ -131,7 +161,13 @@ void main() {
 
     group('when the scale coordinator cannot verify server cleanup,', () {
       setUpAll(() async {
-        result = await _runScaleFixture(root, scratch, 'unobserved-cleanup', metrics);
+        result = await _runScaleFixture(
+          driver,
+          root,
+          scratch,
+          'unobserved-cleanup',
+          metrics,
+        );
       });
 
       test('then cleanup uncertainty still fails the run.', () {
@@ -154,7 +190,13 @@ void main() {
 
     group('when the scale coordinator performs preflight,', () {
       setUpAll(() async {
-        result = await _runScaleFixture(root, scratch, 'occupied-server', metrics);
+        result = await _runScaleFixture(
+          driver,
+          root,
+          scratch,
+          'occupied-server',
+          metrics,
+        );
       });
 
       test('then it rejects the target before starting workers.', () {
@@ -181,7 +223,13 @@ void main() {
 
       group('when samples switch to the replacement instance,', () {
         setUpAll(() async {
-          result = await _runScaleFixture(root, scratch, 'changed-instance', metrics);
+          result = await _runScaleFixture(
+            driver,
+            root,
+            scratch,
+            'changed-instance',
+            metrics,
+          );
         });
 
         test('then another instance cannot establish a passing cleanup result.', () {
@@ -209,6 +257,7 @@ class _ScaleResult {
 /// Exercises the actual coordinator and HTTP client with deterministic server
 /// metrics and real worker processes, without running a database workload.
 Future<_ScaleResult> _runScaleFixture(
+  String driver,
   String root,
   Directory scratch,
   String runId,
@@ -247,10 +296,8 @@ Future<_ScaleResult> _runScaleFixture(
   var exited = false;
   try {
     final process = coordinator = await Process.start(
-      Platform.resolvedExecutable,
+      driver,
       [
-        'run',
-        'benchmark/test/scale/fixtures/scale_cleanup_driver.dart',
         '--target',
         'http://127.0.0.1:${server.port}/',
         '--data-dir',
