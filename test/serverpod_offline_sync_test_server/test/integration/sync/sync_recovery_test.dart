@@ -392,7 +392,7 @@ void main() {
       );
     });
 
-    group('when a grant is recovered and a commit hint follows revocation,', () {
+    group('when the shared space is granted and then revoked,', () {
       late OfflineSyncSpaceSet granted;
       late OfflineSyncSpaceSet revoked;
 
@@ -413,11 +413,6 @@ void main() {
           fixture.raw,
           where: (t) => t.spaceId.equals(shared.id),
         );
-        // A delayed remote hint must cause a fresh permission read, never
-        // restore the permission that existed when the writer committed.
-        fixture.context.receiveCommittedSpaces({
-          shared.uuidSpaceId: 1,
-        });
         revoked = await peer.waitForEvent<OfflineSyncSpaceSet>(
           where: (event) =>
               !event.spaces.any((grant) => grant.uuidSpaceId == shared.uuidSpaceId),
@@ -425,7 +420,7 @@ void main() {
         await peer.close();
       });
 
-      test('then recovery grants access and the hint cannot bypass revocation.', () {
+      test('then recovery announces both permission changes.', () {
         expect(
           granted.spaces.map((grant) => grant.uuidSpaceId),
           contains(shared.uuidSpaceId),
@@ -434,6 +429,95 @@ void main() {
         expect(observations.failures, isEmpty);
       });
     });
+  });
+
+  group('Given a caught-up stream with access to a shared space,', () {
+    late _Fixture fixture;
+    late FramedSyncPeer peer;
+    late OfflineSyncSpace shared;
+    late _RecoveryObservations observations;
+
+    setUpAll(() async {
+      fixture = await _fixture();
+      observations = _RecoveryObservations();
+      peer = await FramedSyncPeer.open(fixture.node, onDiagnostic: observations.record);
+      await observations.waitForScans(1);
+      await peer.waitForPass(2);
+      shared = await OfflineSyncSpace.db.insertRow(
+        fixture.raw,
+        OfflineSyncSpace(uuidSpaceId: const Uuid().v7obj()),
+      );
+      await OfflineSyncSpaceMember.db.insertRow(
+        fixture.raw,
+        OfflineSyncSpaceMember(
+          spaceId: shared.id!,
+          userUuid: testCrdtUserId,
+          role: OfflineSyncSpaceRole.readWrite,
+        ),
+      );
+      await peer.waitForEvent<OfflineSyncSpaceSet>(
+        where: (event) =>
+            event.spaces.any((grant) => grant.uuidSpaceId == shared.uuidSpaceId),
+      );
+    });
+
+    group(
+      'when another process writes there while revoking access and its hint arrives,',
+      () {
+        late Unique written;
+        late OfflineSyncSpaceSet revoked;
+        late List<UuidValue> received;
+
+        setUpAll(() async {
+          // Another context stands for another process: its commit wakes no
+          // local listener, and the hint arrives only through the transport.
+          final otherProcess = OfflineSyncDatabaseSession.wraps(
+            fixture.raw,
+            syncTables: testSyncTables,
+            persistentUserId: testCrdtUserId,
+          );
+          written = Unique(id: const Uuid().v7obj(), name: 'written before revocation');
+          await otherProcess.db.transactionForSpaces(
+            testCrdtUserId,
+            {shared.uuidSpaceId},
+            (spaces) => spaces.runForSpace(shared.uuidSpaceId, (tx) async {
+              await Unique.db.insertRow(otherProcess, written, transaction: tx);
+              await OfflineSyncSpaceMember.db.deleteWhere(
+                fixture.raw,
+                where: (t) => t.spaceId.equals(shared.id),
+                transaction: tx,
+              );
+            }),
+          );
+          final revision = (await OfflineSyncSpace.db.findById(
+            fixture.raw,
+            shared.id!,
+          ))!.syncRevision;
+
+          fixture.context.receiveCommittedSpaces({shared.uuidSpaceId: revision});
+          revoked = await peer.waitForEvent<OfflineSyncSpaceSet>(
+            where: (event) =>
+                !event.spaces.any((grant) => grant.uuidSpaceId == shared.uuidSpaceId),
+          );
+          // Let one more scan run, so a stale grant would have had its chance.
+          await observations.waitForScans(observations.completed + 1);
+          received = peer.outbound.map((change) => change.uuidRowId).toList();
+          await peer.close();
+        });
+
+        test('then the stream announces the revocation.', () {
+          expect(revoked.spaces.map((grant) => grant.uuidSpaceId), [testCrdtUserId]);
+        });
+
+        test('then the row committed with the revocation is never sent.', () {
+          expect(received, isNot(contains(written.id)));
+        });
+
+        test('then recovery reports no failure.', () {
+          expect(observations.failures, isEmpty);
+        });
+      },
+    );
   });
 
   group('Given a recovery scan borrowing a stream session after its SQL read,', () {
