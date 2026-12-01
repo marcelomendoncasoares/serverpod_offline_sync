@@ -223,6 +223,35 @@ void main() {
       },
     );
 
+    group('when a tombstone for the person is written through Offline Sync,', () {
+      late int emitted;
+
+      setUp(() async {
+        emitted = events.length;
+        await CrdtDataDeleted.db.insertRow(
+          session,
+          CrdtDataDeleted(
+            hlcDatetime: metadata.hlcDatetime,
+            hlcCounter: metadata.hlcCounter + 1,
+            spaceId: metadata.spaceId,
+            rowId: metadata.id!,
+            nodeId: metadata.nodeId,
+            clFlag: 2,
+            reason: CrdtDataDeletedReason.userDelete,
+          ),
+        );
+        await _settle();
+      });
+
+      test('then the watch does not query again.', () {
+        expect(events, hasLength(emitted));
+      });
+
+      test('then the watch still shows the person.', () {
+        expect(events.last.single.id, person.id);
+      });
+    });
+
     group(
       'when raw SQL with a quoted uppercase metadata table name hides the person,',
       () {

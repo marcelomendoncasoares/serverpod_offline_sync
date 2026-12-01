@@ -1,7 +1,6 @@
 import 'package:meta/meta.dart';
 import 'package:serverpod_database/serverpod_database.dart';
 
-import '../generated/data/deleted.dart';
 import '../generated/data/row.dart';
 import 'recorder.dart';
 
@@ -10,8 +9,8 @@ import 'recorder.dart';
 ///
 /// Offline Sync records the tables its own writes change, so watches can skip
 /// metadata events that leave their results unchanged. Writes through this
-/// database are not recorded: a write to `CrdtDataRow` or `CrdtDataDeleted`
-/// marks its transaction as uncertain, which makes every watch query again.
+/// database are not recorded: a write to `CrdtDataRow` marks its transaction
+/// as uncertain, which makes every watch query again.
 /// Offline Sync's own metadata writes use the wrapped database directly.
 @internal
 class WatchAwareDatabase implements Database {
@@ -419,9 +418,7 @@ class WatchAwareDatabase implements Database {
   ) => _run(
     transaction,
     write,
-    uncertain:
-        table?.unqualifiedTableName == CrdtDataRow.t.tableName ||
-        table?.unqualifiedTableName == CrdtDataDeleted.t.tableName,
+    uncertain: table?.unqualifiedTableName == CrdtDataRow.t.tableName,
   );
 
   /// Conservatively recognizes direct metadata SQL without parsing statements.
@@ -431,16 +428,11 @@ class WatchAwareDatabase implements Database {
     String query,
     Transaction? transaction,
     Future<R> Function() execute,
-  ) {
-    final normalized = query.toLowerCase();
-    return _run(
-      transaction,
-      execute,
-      uncertain:
-          normalized.contains(CrdtDataRow.t.tableName.toLowerCase()) ||
-          normalized.contains(CrdtDataDeleted.t.tableName.toLowerCase()),
-    );
-  }
+  ) => _run(
+    transaction,
+    execute,
+    uncertain: query.toLowerCase().contains(CrdtDataRow.t.tableName.toLowerCase()),
+  );
 
   Future<R> _run<R>(
     Transaction? transaction,

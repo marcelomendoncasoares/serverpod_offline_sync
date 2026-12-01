@@ -63,10 +63,9 @@ extension _OfflineSyncDatabaseWatch on OfflineSyncDatabase {
               ...dependencies.map((table) => table.unqualifiedTableName),
               CrdtSchemaTable.t.tableName,
             }),
-            metadataChanges: notifications({
-              CrdtDataRow.t.tableName,
-              CrdtDataDeleted.t.tableName,
-            }),
+            // Visibility is materialized in CrdtDataRow; the query never reads
+            // tombstones, so their writes cannot change its results.
+            metadataChanges: notifications({CrdtDataRow.t.tableName}),
             membershipChanges: membershipQuery == null
                 ? null
                 : _delegate

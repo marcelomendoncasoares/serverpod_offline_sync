@@ -3,8 +3,8 @@
 - fix: Filter unrelated SQLite metadata notifications using in-memory transaction
   effects while retaining native notifications for domain writes, visibility
   projections, and membership changes. No triggers or notification tables are used.
-  Ordinary non-synchronized table writes and raw SQL without metadata table
-  names preserve metadata filtering.
+  Ordinary non-synchronized table writes, tombstone writes, and raw SQL that
+  does not name the CRDT row table preserve metadata filtering.
   Transactional effects are recorded after successful writes. Standalone metadata
   calls, including upserts, retain filtering after their effects are acknowledged.
   Membership snapshots prevent missed grant/revoke changes, and schema-qualified

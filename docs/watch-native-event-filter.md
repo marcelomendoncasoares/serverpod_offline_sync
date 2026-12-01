@@ -6,7 +6,7 @@ notifications remain the only source of watch wakeups.
 
 ## What is filtered
 
-A watch listens to its domain dependencies, the CRDT row/tombstone tables, the
+A watch listens to its domain dependencies, the CRDT row table, the
 schema registry, and the current user's space membership. Domain and schema
 events always rerun the query. Membership notifications read the current set of
 accessible space IDs and compare them with the membership snapshot used by the
@@ -17,10 +17,11 @@ stream. Notifications during a query remain dirty. Unchanged IDs (including a
 role-only change while idle) do not rerun it. This also works for membership writes
 through the underlying database.
 
-CRDT row/tombstone notifications are filtered using semantic effects recorded by
-Offline Sync. Visibility is materialized in `CrdtDataRow.visibility`; watching
-only tombstones would miss projection changes. Both direct visibility updates
-and indirect foreign-key projections record their domain owners.
+CRDT row notifications are filtered using semantic effects recorded by Offline
+Sync. Visibility is materialized in `CrdtDataRow.visibility`, so watches do not
+listen to tombstones: the query never reads them, and every visibility change,
+including indirect foreign-key projections, writes the row table. Both direct
+visibility updates and projections record their domain owners.
 
 The cache stores a set of affected tables per active transaction and monotonic
 committed versions per table. It does not expire entries after a debounce timer.
@@ -67,19 +68,20 @@ raw delegate.
 Their uncertainty survives until commit and is acknowledged like a table version.
 
 Typed writes to non-synchronized tables need no effect bookkeeping: their native
-notifications already reach dependent watches. Direct writes to `CrdtDataRow` or
-`CrdtDataDeleted` are the exception because their notifications pass through the
-metadata filter; these writes mark their effects uncertain.
+notifications already reach dependent watches. Direct writes to `CrdtDataRow`
+are the exception because their notifications pass through the metadata filter;
+these writes mark their effects uncertain. Direct tombstone writes need nothing:
+no watch reads or listens to them.
 
-Raw SQL uses a case-insensitive substring check for both metadata table names.
-Only statements containing either name mark their effects uncertain, so ordinary
+Raw SQL uses a case-insensitive substring check for the `CrdtDataRow` table name.
+Only statements containing it mark their effects uncertain, so ordinary
 raw reads and domain writes preserve filtering. Quoted or schema-qualified names
 still match. References in reads, comments, and string literals conservatively
 match too; this check does not parse SQL or identify which rows changed.
 
 A borrowed transaction's actual commit cannot be observed with the existing ORM
-API. Once a tracked mutation, raw SQL naming a filtered metadata table, or a direct
-typed metadata write uses a borrowed transaction, metadata filtering is disabled
+API. Once a tracked mutation, raw SQL naming the CRDT row table, or a direct
+typed `CrdtDataRow` write uses a borrowed transaction, metadata filtering is disabled
 for the shared context's lifetime. Calls with no transaction use the bounded
 standalone-operation lifecycle described above.
 It cannot be re-enabled after a timeout: the borrowed transaction might still
