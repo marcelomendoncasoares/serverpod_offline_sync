@@ -24,40 +24,39 @@ void main() {
       addTearDown(subscription.cancel);
     });
 
-    test(
-      'when it publishes committed revisions, '
-      'then it receives none of its own messages.',
-      () async {
+    group('when it publishes committed revisions,', () {
+      setUp(() async {
         hints.publish({const Uuid().v7obj(): 1});
         await pumpEventQueue();
+      });
 
+      test('then it receives none of its own messages.', () {
         expect(received, isEmpty);
-      },
-    );
+      });
+    });
 
-    test(
-      'when another process posts a hint on its channel, '
-      'then it receives the committed revisions of that hint.',
-      () async {
-        final space = const Uuid().v7obj();
+    group('when another process posts a hint on its channel,', () {
+      late UuidValue space;
 
+      setUp(() async {
+        space = const Uuid().v7obj();
         await pod.server.messageCentral.postMessage(
           hints.channel,
           OfflineSyncCommitHint(origin: 'another process', revisions: {space: 7}),
           scope: MessageScope.local,
         );
         await pumpEventQueue();
+      });
 
+      test('then it receives the committed revisions of that hint.', () {
         expect(received, [
           {space: 7},
         ]);
-      },
-    );
+      });
+    });
 
-    test(
-      'when another process posts a hint with a negative revision, '
-      'then it ignores that hint.',
-      () async {
+    group('when another process posts a hint with a negative revision,', () {
+      setUp(() async {
         await pod.server.messageCentral.postMessage(
           hints.channel,
           OfflineSyncCommitHint(
@@ -67,10 +66,12 @@ void main() {
           scope: MessageScope.local,
         );
         await pumpEventQueue();
+      });
 
+      test('then it ignores that hint.', () {
         expect(received, isEmpty);
-      },
-    );
+      });
+    });
 
     group('when it closes before another process posts a hint,', () {
       late bool changesDone;

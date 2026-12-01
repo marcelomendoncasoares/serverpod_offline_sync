@@ -40,25 +40,25 @@ void main() {
 
       group('when a synchronized write commits,', () {
         late UuidValue user;
+        late int revision;
 
         setUp(() async {
           user = const Uuid().v7obj();
           await writeAs(session, user);
           await pumpEventQueue();
+          revision = (await OfflineSyncSpace.db.findFirstRow(
+            session,
+            where: (t) => t.uuidSpaceId.equals(user),
+          ))!.syncRevision;
         });
 
         test(
           'then one hint with its space revision is posted on the message central.',
-          () async {
-            final space = await OfflineSyncSpace.db.findFirstRow(
-              session,
-              where: (t) => t.uuidSpaceId.equals(user),
-            );
-
+          () {
             expect(
               posted.map((message) => (message as OfflineSyncCommitHint).revisions),
               [
-                {user: space!.syncRevision},
+                {user: revision},
               ],
             );
           },
@@ -83,16 +83,16 @@ void main() {
         session.messages.addListener(_channel, posted.add);
       });
 
-      test(
-        'when a synchronized write commits, '
-        'then no hint is posted on the message central.',
-        () async {
+      group('when a synchronized write commits,', () {
+        setUp(() async {
           await writeAs(session, const Uuid().v7obj());
           await pumpEventQueue();
+        });
 
+        test('then no hint is posted on the message central.', () {
           expect(posted, isEmpty);
-        },
-      );
+        });
+      });
     },
   );
 }

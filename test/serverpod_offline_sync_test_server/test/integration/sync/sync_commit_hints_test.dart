@@ -30,62 +30,92 @@ void main() {
     return session;
   }
 
-  test(
-    'Given two declared spaces writable by one user, '
-    'when one transaction commits a row in each space, '
-    'then one post-commit publication carries both durable revisions.',
-    () async {
-      final publications = <Map<UuidValue, int>>[];
-      final session = await writer(publications.add);
-      final shared = await _grantSpace(session);
-      final ids = {testCrdtUserId, shared.uuidSpaceId};
-      late int beforeCommit;
+  Future<int> revisionOf(OfflineSyncDatabaseSession session, UuidValue space) async =>
+      (await OfflineSyncSpace.db.findFirstRow(
+        session,
+        where: (t) => t.uuidSpaceId.equals(space),
+      ))!.syncRevision;
 
-      await session.db.transactionForSpaces(testCrdtUserId, ids, (spaces) async {
-        for (final id in ids) {
-          await spaces.runForSpace(
-            id,
-            (tx) => Person.db.insertRow(
-              session,
-              Person(name: id.toString()),
-              transaction: tx,
-            ),
-          );
-        }
-        beforeCommit = publications.length;
+  group('Given two declared spaces writable by one user,', () {
+    late List<Map<UuidValue, int>> publications;
+    late OfflineSyncDatabaseSession session;
+    late Set<UuidValue> ids;
+
+    setUpAll(() async {
+      publications = [];
+      session = await writer(publications.add);
+      final shared = await _grantSpace(session);
+      ids = {testCrdtUserId, shared.uuidSpaceId};
+    });
+
+    group('when one transaction commits a row in each space,', () {
+      late int publishedBeforeCommit;
+      late List<OfflineSyncSpace> durableSpaces;
+      late List<Person> rows;
+
+      setUpAll(() async {
+        await session.db.transactionForSpaces(testCrdtUserId, ids, (spaces) async {
+          for (final id in ids) {
+            await spaces.runForSpace(
+              id,
+              (tx) => Person.db.insertRow(
+                session,
+                Person(name: id.toString()),
+                transaction: tx,
+              ),
+            );
+          }
+          publishedBeforeCommit = publications.length;
+        });
+        durableSpaces = await OfflineSyncSpace.db.find(session);
+        rows = await Person.db.find(session);
       });
-      final durableSpaces = await OfflineSyncSpace.db.find(session);
-      final rows = await Person.db.find(session);
 
-      expect(beforeCommit, 0);
-      expect(publications, [
-        {for (final space in durableSpaces) space.uuidSpaceId: space.syncRevision},
-      ]);
-      expect(publications.single.keys.toSet(), ids);
-      expect(
-        rows.map((row) => row.spaceId).toSet(),
-        durableSpaces.map((s) => s.id).toSet(),
-      );
-    },
-  );
+      test('then nothing is published before the commit.', () {
+        expect(publishedBeforeCommit, 0);
+      });
 
-  test(
-    'Given a transaction with writes in two declared spaces, '
-    'when its outer callback throws after both writes, '
-    'then no domain row or revision publication escapes the rollback.',
-    () async {
-      final publications = <Map<UuidValue, int>>[];
-      final session = await writer(publications.add);
+      test('then one post-commit publication carries both durable revisions.', () {
+        expect(publications, [
+          {for (final space in durableSpaces) space.uuidSpaceId: space.syncRevision},
+        ]);
+        expect(publications.single.keys.toSet(), ids);
+      });
+
+      test('then each row is stored in its own space.', () {
+        expect(
+          rows.map((row) => row.spaceId).toSet(),
+          durableSpaces.map((s) => s.id).toSet(),
+        );
+      });
+    });
+  });
+
+  group('Given a transaction with writes in two declared spaces,', () {
+    late List<Map<UuidValue, int>> publications;
+    late OfflineSyncDatabaseSession session;
+    late Set<UuidValue> ids;
+
+    setUpAll(() async {
+      publications = [];
+      session = await writer(publications.add);
       final shared = await _grantSpace(session);
-      final failure = StateError('rollback both spaces');
-      Object? caught;
+      ids = {testCrdtUserId, shared.uuidSpaceId};
+    });
 
-      try {
-        await session.db.transactionForSpaces<void>(
-          testCrdtUserId,
-          {testCrdtUserId, shared.uuidSpaceId},
-          (spaces) async {
-            for (final id in [testCrdtUserId, shared.uuidSpaceId]) {
+    group('when its outer callback throws after both writes,', () {
+      late StateError failure;
+      late Object? caught;
+      late List<Person> rows;
+
+      setUpAll(() async {
+        failure = StateError('rollback both spaces');
+        caught = null;
+        try {
+          await session.db.transactionForSpaces<void>(testCrdtUserId, ids, (
+            spaces,
+          ) async {
+            for (final id in ids) {
               await spaces.runForSpace(
                 id,
                 (tx) => Person.db.insertRow(
@@ -96,266 +126,347 @@ void main() {
               );
             }
             throw failure;
+          });
+        } on Object catch (error) {
+          caught = error;
+        }
+        rows = await Person.db.find(session);
+      });
+
+      test('then the failure reaches the caller.', () {
+        expect(caught, same(failure));
+      });
+
+      test('then no domain row escapes the rollback.', () {
+        expect(rows, isEmpty);
+      });
+
+      test('then no revision is published.', () {
+        expect(publications, isEmpty);
+      });
+    });
+  });
+
+  group('Given a transaction spanning personal and shared spaces,', () {
+    late List<Map<UuidValue, int>> publications;
+    late OfflineSyncDatabaseSession session;
+    late OfflineSyncSpace shared;
+
+    setUpAll(() async {
+      publications = [];
+      session = await writer(publications.add);
+      shared = await _grantSpace(session);
+    });
+
+    group('when its shared scope rolls back and its personal scope commits,', () {
+      late StateError failure;
+      late Object? caught;
+      late int personalRevision;
+      late List<Person> rows;
+
+      setUpAll(() async {
+        failure = StateError('rollback shared scope');
+        caught = null;
+        await session.db.transactionForSpaces(
+          testCrdtUserId,
+          {testCrdtUserId, shared.uuidSpaceId},
+          (spaces) async {
+            try {
+              await spaces.runForSpace<void>(shared.uuidSpaceId, (tx) async {
+                await Person.db.insertRow(
+                  session,
+                  Person(name: 'discard'),
+                  transaction: tx,
+                );
+                throw failure;
+              });
+            } on Object catch (error) {
+              caught = error;
+            }
+            await spaces.runForSpace(
+              testCrdtUserId,
+              (tx) =>
+                  Person.db.insertRow(session, Person(name: 'keep'), transaction: tx),
+            );
           },
         );
-      } on Object catch (error) {
-        caught = error;
-      }
-      final rows = await Person.db.find(session);
+        personalRevision = await revisionOf(session, testCrdtUserId);
+        rows = await Person.db.find(session);
+      });
 
-      expect(caught, same(failure));
-      expect(rows, isEmpty);
-      expect(publications, isEmpty);
-    },
-  );
+      test('then the shared scope failure reaches the transaction callback.', () {
+        expect(caught, same(failure));
+      });
 
-  test(
-    'Given a transaction spanning personal and shared spaces, '
-    'when its shared scope rolls back and its personal scope commits, '
-    'then only the surviving personal revision is published.',
-    () async {
-      final publications = <Map<UuidValue, int>>[];
-      final session = await writer(publications.add);
-      final shared = await _grantSpace(session);
-      final failure = StateError('rollback shared scope');
-      Object? caught;
+      test('then only the personal row is stored.', () {
+        expect(rows.map((row) => row.name), ['keep']);
+      });
 
-      await session.db.transactionForSpaces(
-        testCrdtUserId,
-        {testCrdtUserId, shared.uuidSpaceId},
-        (spaces) async {
-          try {
-            await spaces.runForSpace<void>(shared.uuidSpaceId, (tx) async {
-              await Person.db.insertRow(
-                session,
-                Person(name: 'discard'),
-                transaction: tx,
-              );
-              throw failure;
-            });
-          } on Object catch (error) {
-            caught = error;
-          }
-          await spaces.runForSpace(
-            testCrdtUserId,
-            (tx) => Person.db.insertRow(session, Person(name: 'keep'), transaction: tx),
+      test('then only the surviving personal revision is published.', () {
+        expect(publications, [
+          {testCrdtUserId: personalRevision},
+        ]);
+      });
+    });
+  });
+
+  group('Given a persistent transaction with a savepoint before its first write,', () {
+    late List<Map<UuidValue, int>> publications;
+    late OfflineSyncDatabaseSession session;
+
+    setUpAll(() async {
+      publications = [];
+      session = await writer(publications.add, persistentUserId: testCrdtUserId);
+    });
+
+    group('when the caller rolls back and returns without another write,', () {
+      late List<Person> rows;
+
+      setUpAll(() async {
+        await session.db.transaction((tx) async {
+          final savepoint = await tx.createSavepoint();
+          await Person.db.insertRow(session, Person(name: 'discard'), transaction: tx);
+          await savepoint.rollback();
+        });
+        rows = await Person.db.find(session);
+      });
+
+      test('then no row is stored.', () {
+        expect(rows, isEmpty);
+      });
+
+      test('then its discarded revision is not published.', () {
+        expect(publications, isEmpty);
+      });
+    });
+  });
+
+  group('Given a persistent transaction that writes before a caller savepoint,', () {
+    late List<Map<UuidValue, int>> publications;
+    late OfflineSyncDatabaseSession session;
+
+    setUpAll(() async {
+      publications = [];
+      session = await writer(publications.add, persistentUserId: testCrdtUserId);
+    });
+
+    group('when a later write rolls back and the earlier write commits,', () {
+      late int revision;
+      late List<Person> rows;
+
+      setUpAll(() async {
+        await session.db.transaction((tx) async {
+          await Person.db.insertRow(session, Person(name: 'earlier'), transaction: tx);
+          final savepoint = await tx.createSavepoint();
+          await Person.db.insertRow(session, Person(name: 'discard'), transaction: tx);
+          await savepoint.rollback();
+        });
+        revision = await revisionOf(session, testCrdtUserId);
+        rows = await Person.db.find(session);
+      });
+
+      test('then only the earlier row is stored.', () {
+        expect(rows.map((row) => row.name), ['earlier']);
+      });
+
+      test('then the earlier surviving revision is published.', () {
+        expect(publications, [
+          {testCrdtUserId: revision},
+        ]);
+      });
+    });
+  });
+
+  group('Given a persistent transaction with a rolled-back first write,', () {
+    late List<Map<UuidValue, int>> publications;
+    late OfflineSyncDatabaseSession session;
+
+    setUpAll(() async {
+      publications = [];
+      session = await writer(publications.add, persistentUserId: testCrdtUserId);
+    });
+
+    group('when a replacement write commits in the same transaction,', () {
+      late int revision;
+      late List<Person> rows;
+
+      setUpAll(() async {
+        await session.db.transaction((tx) async {
+          final savepoint = await tx.createSavepoint();
+          await Person.db.insertRow(session, Person(name: 'discard'), transaction: tx);
+          await savepoint.rollback();
+          await Person.db.insertRow(
+            session,
+            Person(name: 'replacement'),
+            transaction: tx,
           );
-        },
-      );
-      final personal = await OfflineSyncSpace.db.findFirstRow(
-        session,
-        where: (t) => t.uuidSpaceId.equals(testCrdtUserId),
-      );
-      final rows = await Person.db.find(session);
-
-      expect(caught, same(failure));
-      expect(rows.map((row) => row.name), ['keep']);
-      expect(publications, [
-        {testCrdtUserId: personal!.syncRevision},
-      ]);
-    },
-  );
-
-  test(
-    'Given a persistent transaction with a savepoint before its first write, '
-    'when the caller rolls back and returns without another write, '
-    'then its discarded revision is not published.',
-    () async {
-      final publications = <Map<UuidValue, int>>[];
-      final session = await writer(publications.add, persistentUserId: testCrdtUserId);
-
-      await session.db.transaction((tx) async {
-        final savepoint = await tx.createSavepoint();
-        await Person.db.insertRow(session, Person(name: 'discard'), transaction: tx);
-        await savepoint.rollback();
+        });
+        revision = await revisionOf(session, testCrdtUserId);
+        rows = await Person.db.find(session);
       });
-      final rows = await Person.db.find(session);
 
-      expect(rows, isEmpty);
-      expect(publications, isEmpty);
-    },
-  );
-
-  test(
-    'Given a persistent transaction that writes before a caller savepoint, '
-    'when a later write rolls back and the earlier write commits, '
-    'then the earlier surviving revision is published.',
-    () async {
-      final publications = <Map<UuidValue, int>>[];
-      final session = await writer(publications.add, persistentUserId: testCrdtUserId);
-
-      await session.db.transaction((tx) async {
-        await Person.db.insertRow(session, Person(name: 'earlier'), transaction: tx);
-        final savepoint = await tx.createSavepoint();
-        await Person.db.insertRow(session, Person(name: 'discard'), transaction: tx);
-        await savepoint.rollback();
+      test('then only the replacement row is stored.', () {
+        expect(rows.map((row) => row.name), ['replacement']);
       });
-      final space = await OfflineSyncSpace.db.findFirstRow(
-        session,
-        where: (t) => t.uuidSpaceId.equals(testCrdtUserId),
-      );
-      final rows = await Person.db.find(session);
 
-      expect(rows.map((row) => row.name), ['earlier']);
-      expect(publications, [
-        {testCrdtUserId: space!.syncRevision},
-      ]);
-    },
-  );
-
-  test(
-    'Given a persistent transaction with a rolled-back first write, '
-    'when a replacement write commits in the same transaction, '
-    'then only the replacement durable revision is published.',
-    () async {
-      final publications = <Map<UuidValue, int>>[];
-      final session = await writer(publications.add, persistentUserId: testCrdtUserId);
-
-      await session.db.transaction((tx) async {
-        final savepoint = await tx.createSavepoint();
-        await Person.db.insertRow(session, Person(name: 'discard'), transaction: tx);
-        await savepoint.rollback();
-        await Person.db.insertRow(
-          session,
-          Person(name: 'replacement'),
-          transaction: tx,
-        );
+      test('then only the replacement durable revision is published.', () {
+        expect(publications, [
+          {testCrdtUserId: revision},
+        ]);
       });
-      final space = await OfflineSyncSpace.db.findFirstRow(
-        session,
-        where: (t) => t.uuidSpaceId.equals(testCrdtUserId),
-      );
-      final rows = await Person.db.find(session);
+    });
+  });
 
-      expect(rows.map((row) => row.name), ['replacement']);
-      expect(publications, [
-        {testCrdtUserId: space!.syncRevision},
-      ]);
-    },
-  );
+  group('Given an owned transaction paused after its row write,', () {
+    late List<Map<UuidValue, int>> publications;
+    late OfflineSyncDatabaseSession session;
+    late Person row;
+    late Completer<void> release;
+    late Future<void> pending;
 
-  test(
-    'Given an owned transaction paused after its row write, '
-    'when it is released and committed, '
-    'then its durable revision is published only after commitment.',
-    () async {
-      final publications = <Map<UuidValue, int>>[];
-      final session = await writer(publications.add);
-      final row = Person(id: const Uuid().v7obj(), name: 'committed');
+    setUpAll(() async {
+      publications = [];
+      session = await writer(publications.add);
+      row = Person(id: const Uuid().v7obj(), name: 'committed');
       final entered = Completer<void>();
-      final release = Completer<void>();
+      release = Completer<void>();
       addTearDown(() {
         if (!release.isCompleted) release.complete();
       });
-      final pending = session.db.transactionForUser(testCrdtUserId, (tx) async {
+      pending = session.db.transactionForUser(testCrdtUserId, (tx) async {
         await Person.db.insertRow(session, row, transaction: tx);
         entered.complete();
         await release.future;
       });
       await entered.future;
-      final countBeforeCommit = publications.length;
+    });
 
-      release.complete();
-      await pending;
-      final space = await OfflineSyncSpace.db.findFirstRow(
-        session,
-        where: (t) => t.uuidSpaceId.equals(testCrdtUserId),
-      );
-      final persisted = await Person.db.findById(session, row.id!);
+    group('when it is released and committed,', () {
+      late int publishedWhilePaused;
+      late int revision;
+      late Person? persisted;
 
-      expect(countBeforeCommit, 0);
-      expect(publications, [
-        {testCrdtUserId: space!.syncRevision},
-      ]);
-      expect(persisted?.name, row.name);
-    },
-  );
+      setUpAll(() async {
+        publishedWhilePaused = publications.length;
+        release.complete();
+        await pending;
+        revision = await revisionOf(session, testCrdtUserId);
+        persisted = await Person.db.findById(session, row.id!);
+      });
 
-  test(
-    'Given an owned transaction that wrote a synchronized row, '
-    'when its action fails and rolls back, '
-    'then neither the row nor a commit hint escapes.',
-    () async {
-      final publications = <Map<UuidValue, int>>[];
-      final session = await writer(publications.add);
-      final row = Person(id: const Uuid().v7obj(), name: 'rolled back');
-      Object? failure;
+      test('then nothing was published while it was paused.', () {
+        expect(publishedWhilePaused, 0);
+      });
 
-      try {
-        await session.db.transactionForUser(testCrdtUserId, (tx) async {
-          await Person.db.insertRow(session, row, transaction: tx);
-          throw StateError('injected rollback');
-        });
-      } on Object catch (error) {
-        failure = error;
-      }
-      final persisted = await Person.db.findById(session, row.id!);
+      test('then its durable revision is published after commitment.', () {
+        expect(publications, [
+          {testCrdtUserId: revision},
+        ]);
+      });
 
-      expect(failure, isA<StateError>());
-      expect(persisted, isNull);
-      expect(publications, isEmpty);
-    },
-  );
+      test('then its row is stored.', () {
+        expect(persisted?.name, row.name);
+      });
+    });
+  });
 
-  test(
-    'Given an unavailable hint publisher, '
-    'when a synchronized transaction commits, '
-    'then publication failure does not turn the durable write into a failure.',
-    () async {
-      var attempts = 0;
-      final session = await writer((_) {
+  group('Given an owned transaction that wrote a synchronized row,', () {
+    late List<Map<UuidValue, int>> publications;
+    late OfflineSyncDatabaseSession session;
+    late Person row;
+
+    setUpAll(() async {
+      publications = [];
+      session = await writer(publications.add);
+      row = Person(id: const Uuid().v7obj(), name: 'rolled back');
+    });
+
+    group('when its action fails and rolls back,', () {
+      late Object? failure;
+      late Person? persisted;
+
+      setUpAll(() async {
+        failure = null;
+        try {
+          await session.db.transactionForUser(testCrdtUserId, (tx) async {
+            await Person.db.insertRow(session, row, transaction: tx);
+            throw StateError('injected rollback');
+          });
+        } on Object catch (error) {
+          failure = error;
+        }
+        persisted = await Person.db.findById(session, row.id!);
+      });
+
+      test('then the failure reaches the caller.', () {
+        expect(failure, isA<StateError>());
+      });
+
+      test('then the row does not escape the rollback.', () {
+        expect(persisted, isNull);
+      });
+
+      test('then no commit hint is published.', () {
+        expect(publications, isEmpty);
+      });
+    });
+  });
+
+  group('Given an unavailable hint publisher,', () {
+    late int attempts;
+    late OfflineSyncDatabaseSession session;
+
+    setUpAll(() async {
+      attempts = 0;
+      session = await writer((_) {
         attempts++;
         throw StateError('unavailable transport');
       });
-      final row = Person(id: const Uuid().v7obj(), name: 'still durable');
+    });
 
-      await session.db.transactionForUser(
-        testCrdtUserId,
-        (tx) => Person.db.insertRow(session, row, transaction: tx),
-      );
-      final persisted = await Person.db.findById(session, row.id!);
+    group('when a synchronized transaction commits,', () {
+      late Person row;
+      late Person? persisted;
+      late List<(LogLevel, String)> warnings;
 
-      expect(attempts, 1);
-      expect(persisted?.name, row.name);
-    },
-  );
+      setUpAll(() async {
+        final logs = TestLogWriter();
+        logWriter.add(logs);
+        addTearDown(() => logWriter.remove(logs));
+        row = Person(id: const Uuid().v7obj(), name: 'still durable');
 
-  test(
-    'Given an unavailable hint publisher, '
-    'when a synchronized transaction commits, '
-    'then the publication failure is logged as a warning.',
-    () async {
-      final session = await writer((_) => throw StateError('unavailable transport'));
-      final logs = TestLogWriter();
-      logWriter.add(logs);
-      addTearDown(() => logWriter.remove(logs));
-
-      await session.db.transactionForUser(
-        testCrdtUserId,
-        (tx) => Person.db.insertRow(
-          session,
-          Person(id: const Uuid().v7obj(), name: 'still durable'),
-          transaction: tx,
-        ),
-      );
-      await log.flush();
-
-      expect(
-        [
+        await session.db.transactionForUser(
+          testCrdtUserId,
+          (tx) => Person.db.insertRow(session, row, transaction: tx),
+        );
+        await log.flush();
+        persisted = await Person.db.findById(session, row.id!);
+        warnings = [
           for (final entry in logs.entries)
             if (entry.message.startsWith('Offline sync')) (entry.level, entry.message),
-        ],
-        [
+        ];
+      });
+
+      test('then the durable write still succeeds.', () {
+        expect(persisted?.name, row.name);
+      });
+
+      test('then publication is attempted once.', () {
+        expect(attempts, 1);
+      });
+
+      test('then the publication failure is logged as a warning.', () {
+        expect(warnings, [
           (
             LogLevel.warning,
             'Offline sync could not publish commit hints: '
                 'Bad state: unavailable transport. Other processes still see the '
                 'changes at their next recovery scan.',
           ),
-        ],
-      );
-    },
-  );
+        ]);
+      });
+    });
+  });
 }
 
 Future<OfflineSyncSpace> _grantSpace(OfflineSyncDatabaseSession session) async {
