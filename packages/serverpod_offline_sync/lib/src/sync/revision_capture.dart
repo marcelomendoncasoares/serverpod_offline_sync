@@ -123,8 +123,9 @@ extension OfflineSyncRevisionCapture on OfflineSyncEngine {
     }
   }
 
-  /// Reads row/tombstone metadata and field/attempted-value metadata together,
-  /// then batches insert and update payloads within the same capture snapshot.
+  /// Reads row/tombstone metadata, then the field/attempted-value metadata of
+  /// the same candidate rows, and batches insert and update payloads, all in
+  /// the same capture snapshot.
   Future<List<CrdtMergeChange>> _collectRevisionChanges(
     DatabaseSession session,
     Map<int, UuidValue> spaceUuidById,
@@ -140,24 +141,38 @@ extension OfflineSyncRevisionCapture on OfflineSyncEngine {
         tbl: CrdtSchemaTable.include(),
         node: CrdtNode.include(),
         deleted: CrdtDataDeleted.include(node: CrdtNode.include()),
-        fields: CrdtDataField.includeList(
-          where: (t) =>
-              _afterSpaceRevisionFilter(
+      ),
+    );
+    if (rows.isEmpty) return const [];
+
+    // Selects the candidate rows again rather than through a list include,
+    // which would inline every found row id into one statement.
+    final fields = await CrdtDataField.db.find(
+      session,
+      transaction: transaction,
+      where: (t) =>
+          _pendingRevisionRows(t.rowId, revisions, peerId) &
+          (_afterSpaceRevisionFilter(
                 t.spaceId,
                 t.syncRevision,
                 t.sourcePeerId,
                 revisions,
                 peerId,
               ) |
-              t.attemptedValue.id.notEquals(null),
-          include: CrdtDataField.include(
-            column: CrdtSchemaColumn.include(),
-            node: CrdtNode.include(),
-            attemptedValue: CrdtDataAttemptedValue.include(),
-          ),
-        ),
+              t.attemptedValue.id.notEquals(null)),
+      include: CrdtDataField.include(
+        column: CrdtSchemaColumn.include(),
+        node: CrdtNode.include(),
+        attemptedValue: CrdtDataAttemptedValue.include(),
       ),
     );
+    final fieldsByRowId = <int, List<CrdtDataField>>{};
+    for (final field in fields) {
+      fieldsByRowId.putIfAbsent(field.rowId, () => []).add(field);
+    }
+    for (final row in rows) {
+      row.fields = fieldsByRowId[row.id];
+    }
 
     bool pending(int spaceId, int revision, int? sourcePeerId) =>
         revision > revisions[spaceId]! && (peerId == null || sourcePeerId != peerId);

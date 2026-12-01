@@ -451,39 +451,52 @@ class OfflineSyncEngine {
   }
 
   /// Loads insert and update payloads in bounded batches in the same snapshot.
-  /// Each table/space group selects only the columns needed by its pending facts.
-  /// Even an attempted-value override loads the id to verify domain ownership.
+  /// An inserted row reads all its columns, an updated one only the columns its
+  /// pending facts changed. Even an attempted-value override loads the id to
+  /// verify domain ownership. Rows of a table and space share batches only when
+  /// they need the same columns, so one wide row never widens the others' reads.
   Future<_OutboundPayloads> _loadOutboundRows(
     DatabaseSession session,
     List<CrdtDataRow> rows,
     List<CrdtDataField> fields,
     Transaction transaction,
   ) async {
-    final groups = <(String, int), ({Set<UuidValue> ids, Set<String> columns})>{};
-    void request(CrdtDataRow row, Iterable<String> columns) {
-      final group = groups.putIfAbsent((
-        row.tbl!.name,
-        row.spaceId,
-      ), () => (ids: {}, columns: {'id'}));
-      group.ids.add(row.uuidRowId);
-      group.columns.addAll(columns);
-    }
-
+    final columnsByRow = <(String, int, UuidValue), Set<String>>{};
     for (final row in rows) {
       final tableName = row.tbl!.name;
       final table = _syncTablesByName[tableName];
       if (table == null || !_classNamesByTableName.containsKey(tableName)) continue;
-      request(row, table.columns.map((column) => column.columnName));
+      columnsByRow[(tableName, row.spaceId, row.uuidRowId)] = {
+        'id',
+        for (final column in table.columns) column.columnName,
+      };
     }
     for (final field in fields) {
-      if (!_syncTablesByName.containsKey(field.row!.tbl!.name)) continue;
-      request(field.row!, [
-        if (field.attemptedValue == null) field.column!.name,
-      ]);
+      final row = field.row!;
+      final tableName = row.tbl!.name;
+      if (!_syncTablesByName.containsKey(tableName)) continue;
+      final columns = columnsByRow.putIfAbsent(
+        (tableName, row.spaceId, row.uuidRowId),
+        () => {'id'},
+      );
+      if (field.attemptedValue == null) columns.add(field.column!.name);
+    }
+
+    final groups =
+        <(String, int, String), ({Set<UuidValue> ids, Set<String> columns})>{};
+    for (final MapEntry(key: (tableName, spaceId, id), value: columns)
+        in columnsByRow.entries) {
+      // Column positions name the set, so rows needing equal sets share a group.
+      final selected = [
+        for (final (index, column) in _syncTablesByName[tableName]!.columns.indexed)
+          if (columns.contains(column.columnName)) index,
+      ].join(',');
+      final group = (tableName, spaceId, selected);
+      groups.putIfAbsent(group, () => (ids: {}, columns: columns)).ids.add(id);
     }
 
     final payloads = _OutboundPayloads();
-    for (final MapEntry(key: (tableName, spaceId), value: group) in groups.entries) {
+    for (final MapEntry(key: (tableName, spaceId, _), value: group) in groups.entries) {
       for (final values in await _selectOwnedRows(
         session,
         _syncTablesByName[tableName]!,

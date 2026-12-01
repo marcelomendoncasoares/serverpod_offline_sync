@@ -227,6 +227,66 @@ ANALYZE "crdt_data_tombstone";
               );
             },
           );
+
+          group('and a later deletion of one row in the requested space,', () {
+            setUpAll(() async {
+              await raw.db.unsafeSimpleExecute('''
+UPDATE "offline_sync_spaces" SET "syncRevision" = 2 WHERE "id" = 31;
+UPDATE "crdt_data_tombstone" SET "syncRevision" = 2 WHERE "rowId" = 1000;
+''');
+            });
+
+            group('when production capture requests the new range,', () {
+              late OfflineSyncCapture capture;
+              late String plan;
+
+              setUpAll(() async {
+                capture =
+                    await OfflineSyncEngine(
+                      syncTables: [Person.t],
+                      serializationManager: raw.db.serializationManager,
+                    ).captureChanges(
+                      collector,
+                      checkpointsBySpaceUuid: {requested: 1},
+                      peerId: 123,
+                    );
+                // The ORM filters attempted values through this joined alias.
+                const attempted =
+                    'crdt_data_fields_attemptedValue_crdt_data_attempted_value';
+                final predicate = captureDatabase.predicates['crdt_data_fields']!;
+                final result = await raw.db.unsafeQuery(
+                  'EXPLAIN (ANALYZE, BUFFERS) SELECT * FROM "crdt_data_fields" '
+                  'LEFT JOIN "crdt_data_attempted_value" AS "$attempted" '
+                  'ON "$attempted"."fieldId" = "crdt_data_fields"."id" '
+                  'WHERE $predicate',
+                );
+                plan = result.map((row) => row.single).join('\n');
+              });
+
+              test('then it emits only that deletion.', () {
+                expect(
+                  capture.changes.single,
+                  isA<CrdtMergeDelete>().having(
+                    (delete) => delete.uuidSpaceId,
+                    'uuidSpaceId',
+                    requested,
+                  ),
+                );
+              });
+
+              test(
+                "then field discovery reads only the candidate row's fields by row index.",
+                () {
+                  expect(
+                    plan,
+                    contains('crdt_data_fields_row_column_idx'),
+                    reason: plan,
+                  );
+                  expect(plan, isNot(contains('Seq Scan')), reason: plan);
+                },
+              );
+            });
+          });
         },
       );
 

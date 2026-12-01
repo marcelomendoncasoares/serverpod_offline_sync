@@ -1,3 +1,5 @@
+import 'package:serverpod_database/serverpod_database.dart'
+    show DatabaseResult, QueryParameters, Transaction;
 import 'package:serverpod_offline_sync_server/serverpod_offline_sync_server.dart';
 import 'package:serverpod_offline_sync_test_client/serverpod_offline_sync_test_client.dart';
 import 'package:test/test.dart';
@@ -205,7 +207,7 @@ void main() {
           expect(changes.whereType<CrdtMergeUpdate>(), hasLength(expected.length));
         });
 
-        test('then inserts sharing the payload batches retain their full rows.', () {
+        test('then inserts beside the edited rows retain their full rows.', () {
           final inserts = changes.whereType<CrdtMergeInsert>().toList();
           expect({
             for (final insert in inserts) insert.uuidRowId: insert.uuidSpaceId,
@@ -223,4 +225,115 @@ void main() {
       });
     },
   );
+
+  group('Given a space with a new person and three people whose surnames changed,', () {
+    late SyncNode author;
+    late Map<UuidValue, int> checkpoints;
+    late List<Person> renamed;
+
+    setUpAll(() async {
+      author = await syncNode(await createAdditionalTestSession(), [Person.t]);
+      final space = const Uuid().v7obj();
+      final people = [
+        for (var index = 0; index < 3; index++)
+          Person(id: const Uuid().v7obj(), name: 'person $index', surname: 'before'),
+      ];
+      await author.offlineSync.db.transactionForUser(
+        space,
+        (tx) => Person.db.insert(author.offlineSync, people, transaction: tx),
+      );
+      final initial = await author.sync.captureChanges(
+        author.raw,
+        checkpointsBySpaceUuid: {space: 0},
+      );
+      checkpoints = {space: initial.checkpoints.single.revision};
+
+      renamed = [for (final person in people) person.copyWith(surname: 'after')];
+      await author.offlineSync.db.transactionForUser(space, (tx) async {
+        await Person.db.update(
+          author.offlineSync,
+          renamed,
+          columns: (t) => [t.surname],
+          transaction: tx,
+        );
+        await Person.db.insertRow(
+          author.offlineSync,
+          Person(id: const Uuid().v7obj(), name: 'new'),
+          transaction: tx,
+        );
+      });
+    });
+
+    group('when the delta is captured,', () {
+      late List<CrdtMergeChange> changes;
+      late List<Set<String>> personColumnReads;
+
+      setUpAll(() async {
+        final recording = _StatementRecordingDatabase(author.raw.db);
+        final collector = OfflineSyncDatabaseSession(
+          recording,
+          syncTables: [Person.t],
+        );
+        await collector.db.initialize();
+        recording.statements.clear();
+        changes = await author.sync
+            .collectPendingChanges(collector, checkpointsBySpaceUuid: checkpoints)
+            .toList();
+        personColumnReads = [
+          for (final statement in recording.statements)
+            if (statement.contains('FROM "person" WHERE "id" IN'))
+              {
+                for (final match in RegExp('AS "([^"]+)"').allMatches(statement))
+                  match[1]!,
+              },
+        ];
+      });
+
+      test('then each changed surname is sent with its value.', () {
+        expect(
+          {
+            for (final change in changes.whereType<CrdtMergeUpdate>())
+              (change.uuidRowId, change.columnName): change.value,
+          },
+          {for (final person in renamed) (person.id!, 'surname'): 'after'},
+        );
+      });
+
+      test(
+        'then the changed rows are read without the columns they did not change.',
+        () {
+          expect(
+            personColumnReads,
+            unorderedEquals([
+              {for (final column in Person.t.columns) column.columnName},
+              {'id', 'surname'},
+            ]),
+          );
+        },
+      );
+    });
+  });
+}
+
+/// Records every raw statement, which outbound payload reads use.
+class _StatementRecordingDatabase extends QueryCountingDatabase {
+  _StatementRecordingDatabase(super._delegate);
+
+  final statements = <String>[];
+
+  @override
+  Future<DatabaseResult> unsafeQuery(
+    String query, {
+    int? timeoutInSeconds,
+    Transaction? transaction,
+    QueryParameters? parameters,
+  }) {
+    statements.add(query);
+    return super.unsafeQuery(
+      query,
+      timeoutInSeconds: timeoutInSeconds,
+      transaction: transaction,
+      parameters: parameters,
+    );
+  }
 }
