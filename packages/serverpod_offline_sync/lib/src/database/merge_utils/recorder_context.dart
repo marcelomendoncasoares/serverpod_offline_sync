@@ -1166,13 +1166,23 @@ WHERE "id" IN (${rowIds.sqlLiteralList()})
       group.rows[row.$2] = updates;
     }
 
-    for (final MapEntry(key: key, value: group) in groups.entries) {
+    for (final MapEntry(key: (tableName, _), value: group) in groups.entries) {
+      final table = '"${tableName.escapeIdentifier()}"';
+      final names = [
+        for (final column in ['id', ...group.columns]) '"${column.escapeIdentifier()}"',
+      ];
+      // A first row of NULLs read through the table's row type gives each VALUES
+      // column its column's type, even when every new value is NULL or an
+      // untyped JSON/UUID literal. Its NULL id joins no row.
+      final typed = '(${names.map((name) => '(NULL::$table).$name').join(', ')})';
+      final assignments = names.skip(1).map((name) => '$name = "v".$name').join(', ');
+
       final rows = group.rows.entries.toList();
-      for (var offset = 0; offset < rows.length; offset += 100) {
-        final batch = rows.skip(offset).take(100).toList();
+      for (var offset = 0; offset < rows.length; offset += _domainUpdateBatchSize) {
+        final batch = rows.skip(offset).take(_domainUpdateBatchSize).toList();
         if (batch.length == 1) {
           await updateDomainRows(
-            key.$1,
+            tableName,
             {batch.single.key},
             batch.single.value,
             transaction,
@@ -1180,29 +1190,32 @@ WHERE "id" IN (${rowIds.sqlLiteralList()})
           continue;
         }
 
-        final assignments = <String>[];
-        for (final column in group.columns) {
-          final name = '"${column.escapeIdentifier()}"';
-          final cases = [
-            for (final row in batch)
-              'WHEN ${row.key.sqlLiteral()} THEN ${encodeDomainColumnValue(key.$1, column, row.value[column])}',
-          ].join(' ');
-          // The existing column supplies the CASE result type, including when
-          // every new value is NULL or an otherwise untyped JSON/UUID literal.
-          assignments.add('$name = CASE "id" $cases ELSE $name END');
-        }
-
+        final values = [
+          typed,
+          for (final MapEntry(key: id, value: updates) in batch)
+            '(${[
+              id.sqlLiteral(),
+              for (final column in group.columns) encodeDomainColumnValue(tableName, column, updates[column]),
+            ].join(', ')})',
+        ];
         await database.unsafeExecute(
           '''
-UPDATE "${key.$1.escapeIdentifier()}"
-SET ${assignments.join(', ')}
-WHERE "id" IN (${batch.map((row) => row.key).sqlLiteralList()})
+UPDATE $table AS "t"
+SET $assignments
+FROM (VALUES ${values.join(',\n')}) AS "v"(${names.join(', ')})
+WHERE "t"."id" = "v"."id"
 ''',
           transaction: transaction,
         );
       }
     }
   }
+
+  /// Rows per batched domain update. The join costs about the same per row at
+  /// any size, unlike a `CASE "id"` that searches its whole list for each row,
+  /// so this only bounds the statement text and its planning, as the outbound
+  /// payload reads do. Each further statement costs a round trip.
+  static const _domainUpdateBatchSize = 1000;
 
   /// The `id` column of every row of a result whose first column is a row id.
   Set<UuidValue> _rowIds(DatabaseResult result) => {

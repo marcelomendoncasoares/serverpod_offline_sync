@@ -42,7 +42,7 @@ void main() {
         await merging.db.initialize();
       });
 
-      group('Given 105 people, a city and a person owned by another space,', () {
+      group('Given 1,005 people, a city and a person owned by another space,', () {
         late UuidValue user;
         late List<server.Person> people;
         late server.City city;
@@ -52,8 +52,11 @@ void main() {
 
         setUpAll(() async {
           user = const Uuid().v7obj();
+          // Past one 1,000-row update statement: the 1,003 rows editing both
+          // columns leave three for a second statement, the other two edit
+          // only the name.
           people = [
-            for (var index = 0; index < 105; index++)
+            for (var index = 0; index < 1005; index++)
               server.Person(
                 id: const Uuid().v7obj(),
                 name: 'before $index',
@@ -89,7 +92,7 @@ void main() {
                 Hlc(clock.datetime, counter++, clock.nodeId),
               ),
             );
-            if (index < 103) {
+            if (index < 1003) {
               changes.add(
                 _update(
                   user,
@@ -101,7 +104,7 @@ void main() {
                 ),
               );
             }
-            expected[person.id!] = (name, index < 103 ? null : person.surname);
+            expected[person.id!] = (name, index < 1003 ? null : person.surname);
           }
           changes.add(
             _update(
@@ -257,7 +260,7 @@ void main() {
       });
 
       group(
-        'Given 105 edits and a trigger rejecting the last row after earlier writes,',
+        'Given 1,005 edits and a trigger rejecting the last row after earlier writes,',
         () {
           late UuidValue user;
           late List<server.Person> people;
@@ -267,8 +270,9 @@ void main() {
 
           setUpAll(() async {
             user = const Uuid().v7obj();
+            // The last row falls in the statement after the first 1,000 rows.
             people = [
-              for (var index = 0; index < 105; index++)
+              for (var index = 0; index < 1005; index++)
                 server.Person(id: const Uuid().v7obj(), name: 'before $index'),
             ];
             await merging.db.transactionForUser(
