@@ -1,10 +1,30 @@
 # Commit hints between server processes
 
-Continuous streams on the process that commits a write already wake immediately. A stream on another process discovers that write through durable recovery polling unless a commit-hint transport is configured. Hints remove that polling wait; they do not replace database serialization, membership checks, complete captures or committed acknowledgements.
+Continuous streams on the process that commits a write already wake immediately. A stream on another process discovers that write through durable recovery polling unless a commit-hint transport reaches it. Hints remove that polling wait; they do not replace database serialization, membership checks, complete captures or committed acknowledgements.
 
-## PostgreSQL setup
+## Default: Serverpod's message central
 
-Configure the transport once when initializing the server, using its resolved database configuration:
+`initializeOfflineSync` installs `MessageCentralSyncCommitHints` unless `commitHints` says otherwise. It posts each commit's space revisions on one message central channel with Serverpod's default scope, so the same code runs with and without Redis:
+
+- **With Redis enabled**, every server process subscribed to the channel receives the hint. Configure Redis as for any Serverpod cluster; nothing else is needed.
+- **Without Redis**, the message central delivers within the process only, so other processes keep finding commits through recovery polling.
+
+Each transport tags its messages with a random origin and drops its own, which Redis also sends back to the publisher. Same-process streams therefore never wake twice: their wakes stay in-process and immediate, with or without Redis. Delivery is best-effort; a publication Redis does not accept is dropped and logged once until publishing succeeds again.
+
+## Turning hints off
+
+Pass `OfflineSyncCommitHints.none` to install no transport, for example when Redis serves other purposes but hints are unwanted:
+
+```dart
+pod.initializeOfflineSync(
+  syncTables: syncTables,
+  commitHints: OfflineSyncCommitHints.none,
+);
+```
+
+## PostgreSQL alternative
+
+For deployments with several server processes and no Redis, `PostgresSyncCommitHints` uses PostgreSQL `LISTEN`/`NOTIFY` instead. Passing it replaces the default; only one transport runs at a time. Configure it once when initializing the server, using its resolved database configuration:
 
 ```dart
 final pod = Serverpod(
