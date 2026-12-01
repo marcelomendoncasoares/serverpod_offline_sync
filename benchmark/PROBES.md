@@ -12,7 +12,7 @@ Credentials come from `BENCHMARK_SECRET` and must stay out of shared artifacts.
 | `tool/transport_probe.dart API_URL OUTPUT_JSON` | Fresh WebSocket setup and four pings on each connection, with cleanup. DNS, TLS and runtime caches are not cleared. |
 | `tool/profile_rounds.dart EVIDENCE_DIRECTORY LABEL` | Joins sampled rounds to explicit authored row/writer, request and batch identities on one server clock. Requires complete collector sequences and rejects negative or inconsistent partitions without clamping. The receipt names the client and server event artifacts. |
 | `tool/profile_retained_batch.dart OUTPUT_DIRECTORY LABEL ROWS PAYLOAD_BYTES` | Starts the retained-batch probe on the same Dart SDK with a loopback VM service, collects post-GC live heap at seeded, held-ACK, acknowledged and closed barriers, then stops its owned process. Held payload savings are separate from peak capture memory, RSS and capacity. |
-| `tool/cross_process_rounds.py` | Verifies two distinct server processes and device placement before timing delivered versus deliberately dropped commit hints. Exact convergence, offered schedule and cleanup remain required. Both arms publish hints, so the comparison does not measure notification overhead against no transport. |
+| `tool/cross_process_rounds.dart` | Verifies two distinct server processes and device placement before timing delivered versus deliberately dropped commit hints. Exact convergence, offered schedule and cleanup remain required. Both arms publish hints, so the comparison does not measure notification overhead against no transport. |
 
 Build the cross-process client with the same native provenance wrapper:
 
@@ -20,7 +20,7 @@ Build the cross-process client with the same native provenance wrapper:
 dart run benchmark/tool/build_native.dart --target bin/cross_rounds.dart \
   --output .scale-benchmark/cross-client
 
-python3 benchmark/tool/cross_process_rounds.py \
+dart run benchmark/tool/cross_process_rounds.dart \
   --target https://PRIMARY-API/ --peer-target https://PEER-API/ \
   --client .scale-benchmark/cross-client/bundle/bin/cross_rounds \
   --output .scale-benchmark/cross-runs --label delivered-a \
