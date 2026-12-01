@@ -23,105 +23,121 @@ void main() {
     await session.close();
   });
 
-  test(
+  group(
     'Given a web watch subscribed inside a write transaction, '
-    'when the city and its citizen commit, '
-    'then the included rows are read outside the transaction lock.',
-    () async {
-      late StreamIterator<List<City>> events;
-      late Future<List<City>> first;
+    'when the transaction commits a city and its citizen,',
+    () {
       late City city;
+      late List<City> result;
 
-      await session.db.transaction((tx) async {
-        city = await City.db.insertRow(session, City(name: 'City'), transaction: tx);
-        await Person.db.insertRow(
-          session,
-          Person(name: 'Citizen', cityId: city.id),
-          transaction: tx,
-        );
-        events = StreamIterator(
-          City.db.watch(
+      setUp(() async {
+        late StreamIterator<List<City>> events;
+        late Future<List<City>> first;
+
+        await session.db.transaction((tx) async {
+          city = await City.db.insertRow(session, City(name: 'City'), transaction: tx);
+          await Person.db.insertRow(
             session,
-            include: City.include(citizens: Person.includeList()),
-            throttle: null,
-          ),
-        );
-        addTearDown(events.cancel);
-        first = _next(events);
+            Person(name: 'Citizen', cityId: city.id),
+            transaction: tx,
+          );
+          events = StreamIterator(
+            City.db.watch(
+              session,
+              include: City.include(citizens: Person.includeList()),
+              throttle: null,
+            ),
+          );
+          addTearDown(events.cancel);
+          first = _next(events);
+        });
+        result = await first;
+        if (result.isEmpty) result = await _next(events);
       });
-      var result = await first;
-      if (result.isEmpty) result = await _next(events);
 
-      expect(result.single.id, city.id);
-      expect(result.single.citizens!.single.name, 'Citizen');
+      test('then the watch reads the committed city outside the transaction lock.', () {
+        expect(result.single.id, city.id);
+      });
+
+      test('then the included citizen is read with it.', () {
+        expect(result.single.citizens!.single.name, 'Citizen');
+      });
     },
   );
 
-  test(
-    'Given an active web person watch, '
-    'when a standalone metadata update hides the person before an unrelated city write, '
-    'then visibility refreshes and metadata filtering resumes.',
-    () async {
-      final person = await Person.db.insertRow(session, Person(name: 'Person'));
-      final events = <List<Person>>[];
+  group('Given an active web watch of one person,', () {
+    late Person person;
+    late List<List<Person>> events;
+    late Completer<void> emptied;
+
+    setUp(() async {
+      person = await Person.db.insertRow(session, Person(name: 'Person'));
+      events = [];
       final initial = Completer<void>();
-      final hidden = Completer<void>();
+      emptied = Completer<void>();
       final subscription = Person.db.watch(session, throttle: null).listen((rows) {
         events.add(rows);
         if (!initial.isCompleted) initial.complete();
-        if (rows.isEmpty && !hidden.isCompleted) hidden.complete();
+        if (rows.isEmpty && !emptied.isCompleted) emptied.complete();
       });
       addTearDown(subscription.cancel);
       await initial.future.timeout(const Duration(seconds: 10));
+    });
 
-      await session.db.unsafeExecute(
-        'UPDATE "crdt_data_rows" '
-        'SET "visibility" = ${CrdtDataRowVisibility.foreignKeyCascade.index}',
-      );
-      await hidden.future.timeout(const Duration(seconds: 10));
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      final afterHide = events.length;
-      await City.db.insertRow(session, City(name: 'Unrelated'));
-      await Future<void>.delayed(const Duration(milliseconds: 150));
+    group(
+      'when a standalone metadata update hides the person before an unrelated city write,',
+      () {
+        late int afterHide;
 
-      expect(events.first.single.id, person.id);
-      expect(events.last, isEmpty);
-      expect(events, hasLength(afterHide));
-    },
-  );
+        setUp(() async {
+          await session.db.unsafeExecute(
+            'UPDATE "crdt_data_rows" '
+            'SET "visibility" = ${CrdtDataRowVisibility.foreignKeyCascade.index}',
+          );
+          await emptied.future.timeout(const Duration(seconds: 10));
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          afterHide = events.length;
+          await City.db.insertRow(session, City(name: 'Unrelated'));
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+        });
 
-  test(
-    'Given a web watch of a person, '
-    'when an unrelated city commits followed by a person deletion, '
-    'then only the deletion refreshes the watch.',
-    () async {
-      final person = await Person.db.insertRow(session, Person(name: 'Person'));
-      final events = <List<Person>>[];
-      final initial = Completer<void>();
-      final deleted = Completer<void>();
-      final subscription = Person.db.watch(session, throttle: null).listen((rows) {
-        events.add(rows);
-        if (!initial.isCompleted) initial.complete();
-        if (rows.isEmpty && !deleted.isCompleted) deleted.complete();
+        test('then visibility refreshes without the person.', () {
+          expect(events.first.single.id, person.id);
+          expect(events.last, isEmpty);
+        });
+
+        test('then metadata filtering resumes for the unrelated city write.', () {
+          expect(events, hasLength(afterHide));
+        });
+      },
+    );
+
+    group('when an unrelated city commits followed by a person deletion,', () {
+      late int beforeCity;
+      late List<List<Person>> afterCity;
+
+      setUp(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        beforeCity = events.length;
+
+        await City.db.insertRow(session, City(name: 'Unrelated'));
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        afterCity = List.of(events);
+        await Person.db.deleteRow(session, person);
+        await emptied.future.timeout(const Duration(seconds: 10));
       });
-      addTearDown(subscription.cancel);
-      await initial.future.timeout(const Duration(seconds: 10));
 
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      final beforeCity = events.length;
+      test('then the unrelated city does not refresh the watch.', () {
+        expect(afterCity, hasLength(beforeCity));
+      });
 
-      await City.db.insertRow(session, City(name: 'Unrelated'));
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      final afterCity = List.of(events);
-      await Person.db.deleteRow(session, person);
-      await deleted.future.timeout(const Duration(seconds: 10));
-
-      expect(afterCity, hasLength(beforeCity));
-      expect(events, hasLength(beforeCity + 1));
-      expect(events.first.single.id, person.id);
-      expect(events.last, isEmpty);
-    },
-  );
+      test('then only the deletion refreshes the watch.', () {
+        expect(events, hasLength(beforeCity + 1));
+        expect(events.first.single.id, person.id);
+        expect(events.last, isEmpty);
+      });
+    });
+  });
 }
 
 Future<T> _next<T>(StreamIterator<T> events) async {

@@ -114,11 +114,14 @@ void main() {
     },
   );
 
-  test(
-    'Given a watch configured for metadata writers outside Offline Sync, '
-    'when metadata alone hides and restores it, '
-    'then the same subscription follows both visibility transitions.',
-    () async {
+  group('Given a watch configured for metadata writers outside Offline Sync,', () {
+    late Person person;
+    late CrdtDataRow metadata;
+    late Map<String, dynamic> before;
+    late StreamIterator<List<Person>> events;
+    late List<Person> initial;
+
+    setUp(() async {
       final externalWriterSession = OfflineSyncDatabaseSession.wraps(
         testSession,
         syncTables: testSyncTables,
@@ -129,97 +132,139 @@ void main() {
           filterMetadataChanges: false,
         ),
       );
-      final person = await Person.db.insertRow(session, Person(name: 'merged'));
-      final metadata = (await CrdtDataRow.db.findFirstRow(
+      person = await Person.db.insertRow(session, Person(name: 'merged'));
+      metadata = (await CrdtDataRow.db.findFirstRow(
         testSession,
         where: (t) => t.uuidRowId.equals(person.id),
       ))!;
-      final before = (await Person.db.findById(testSession, person.id!))!.toJson();
-      final events = _watch(Person.db.watch(externalWriterSession, throttle: null));
-      final initial = await _next(events);
+      before = (await Person.db.findById(testSession, person.id!))!.toJson();
+      events = _watch(Person.db.watch(externalWriterSession, throttle: null));
+      initial = await _next(events);
+    });
 
-      await CrdtDataRow.db.updateRow(
+    group('when metadata alone hides and restores its watched row,', () {
+      late List<Person> hidden;
+      late List<Person> restored;
+      late Map<String, dynamic> after;
+
+      setUp(() async {
+        await CrdtDataRow.db.updateRow(
+          testSession,
+          metadata.copyWith(visibility: CrdtDataRowVisibility.foreignKeyCascade),
+        );
+        hidden = await _until(events, (rows) => rows.isEmpty);
+        await CrdtDataRow.db.updateRow(
+          testSession,
+          metadata.copyWith(
+            visibility: CrdtDataRowVisibility.foreignKeyRestrictRestore,
+          ),
+        );
+        restored = await _until(events, (rows) => rows.isNotEmpty);
+        after = (await Person.db.findById(testSession, person.id!))!.toJson();
+      });
+
+      test('then the same subscription follows both visibility transitions.', () {
+        expect(initial.single.id, person.id);
+        expect(hidden, isEmpty);
+        expect(restored.single.id, person.id);
+      });
+
+      test('then the domain row is unchanged.', () {
+        expect(after, before);
+      });
+    });
+  });
+
+  group('Given a watched person with metadata filtering enabled,', () {
+    late Person person;
+    late CrdtDataRow metadata;
+    late Map<String, dynamic> before;
+    late List<List<Person>> events;
+
+    setUp(() async {
+      person = await Person.db.insertRow(session, Person(name: 'Visible'));
+      metadata = (await CrdtDataRow.db.findFirstRow(
         testSession,
-        metadata.copyWith(visibility: CrdtDataRowVisibility.foreignKeyCascade),
-      );
-      final hidden = await _until(events, (rows) => rows.isEmpty);
-      await CrdtDataRow.db.updateRow(
-        testSession,
-        metadata.copyWith(visibility: CrdtDataRowVisibility.foreignKeyRestrictRestore),
-      );
-      final restored = await _until(events, (rows) => rows.isNotEmpty);
-      final after = (await Person.db.findById(testSession, person.id!))!.toJson();
-
-      expect(initial.single.id, person.id);
-      expect(hidden, isEmpty);
-      expect(restored.single.id, person.id);
-      expect(after, before);
-    },
-  );
-
-  test(
-    'Given a watched person with metadata filtering enabled, '
-    'when a typed bulk metadata update hides the person through Offline Sync, '
-    'then the native notification refreshes visibility without a domain write.',
-    () async {
-      final person = await Person.db.insertRow(session, Person(name: 'Visible'));
-      final before = (await Person.db.findById(testSession, person.id!))!.toJson();
-      final events = await _record(Person.db.watch(session, throttle: null));
+        where: (t) => t.uuidRowId.equals(person.id),
+      ))!;
+      before = (await Person.db.findById(testSession, person.id!))!.toJson();
+      events = await _record(Person.db.watch(session, throttle: null));
       await _settle();
+    });
 
-      await CrdtDataRow.db.updateWhere(
-        session,
-        columnValues: (t) => [t.visibility(CrdtDataRowVisibility.foreignKeyCascade)],
-        where: (t) => t.uuidRowId.equals(person.id),
-      );
-      await _waitFor(() => events.last.isEmpty);
-      final after = (await Person.db.findById(testSession, person.id!))!.toJson();
+    group(
+      'when a typed bulk metadata update hides the person through Offline Sync,',
+      () {
+        late Map<String, dynamic> after;
 
-      expect(events.first.single.id, person.id);
-      expect(events.last, isEmpty);
-      expect(after, before);
-    },
-  );
+        setUp(() async {
+          await CrdtDataRow.db.updateWhere(
+            session,
+            columnValues: (t) => [
+              t.visibility(CrdtDataRowVisibility.foreignKeyCascade),
+            ],
+            where: (t) => t.uuidRowId.equals(person.id),
+          );
+          await _waitFor(() => events.last.isEmpty);
+          after = (await Person.db.findById(testSession, person.id!))!.toJson();
+        });
 
-  test(
-    'Given a watched person with metadata filtering enabled, '
-    'when raw SQL with a quoted uppercase metadata table name hides the person, '
-    'then the native notification refreshes visibility without a domain write.',
-    () async {
-      final person = await Person.db.insertRow(session, Person(name: 'Visible'));
+        test(
+          'then the native notification refreshes the watch without the person.',
+          () {
+            expect(events.first.single.id, person.id);
+            expect(events.last, isEmpty);
+          },
+        );
+
+        test('then the person domain row is not written.', () {
+          expect(after, before);
+        });
+      },
+    );
+
+    group(
+      'when raw SQL with a quoted uppercase metadata table name hides the person,',
+      () {
+        late Map<String, dynamic> after;
+
+        setUp(() async {
+          await session.db.unsafeQuery(
+            'UPDATE main."${CrdtDataRow.t.tableName.toUpperCase()}" '
+            'SET "visibility" = ${CrdtDataRowVisibility.foreignKeyCascade.index} '
+            'WHERE "id" = ${metadata.id} RETURNING "id"',
+          );
+          await _waitFor(() => events.last.isEmpty);
+          after = (await Person.db.findById(testSession, person.id!))!.toJson();
+        });
+
+        test(
+          'then the native notification refreshes the watch without the person.',
+          () {
+            expect(events.first.single.id, person.id);
+            expect(events.last, isEmpty);
+          },
+        );
+
+        test('then the person domain row is not written.', () {
+          expect(after, before);
+        });
+      },
+    );
+  });
+
+  group('Given a watched person hidden by a direct metadata upsert,', () {
+    late Person person;
+    late List<List<Person>> events;
+    late int afterHide;
+
+    setUp(() async {
+      person = await Person.db.insertRow(session, Person(name: 'Visible'));
       final metadata = (await CrdtDataRow.db.findFirstRow(
         testSession,
         where: (t) => t.uuidRowId.equals(person.id),
       ))!;
-      final before = (await Person.db.findById(testSession, person.id!))!.toJson();
-      final events = await _record(Person.db.watch(session, throttle: null));
-      await _settle();
-
-      await session.db.unsafeQuery(
-        'UPDATE main."${CrdtDataRow.t.tableName.toUpperCase()}" '
-        'SET "visibility" = ${CrdtDataRowVisibility.foreignKeyCascade.index} '
-        'WHERE "id" = ${metadata.id} RETURNING "id"',
-      );
-      await _waitFor(() => events.last.isEmpty);
-      final after = (await Person.db.findById(testSession, person.id!))!.toJson();
-
-      expect(events.first.single.id, person.id);
-      expect(events.last, isEmpty);
-      expect(after, before);
-    },
-  );
-
-  test(
-    'Given a watched person hidden by a direct metadata upsert, '
-    'when unrelated cities are subsequently inserted, '
-    'then visibility refreshes and metadata filtering resumes.',
-    () async {
-      final person = await Person.db.insertRow(session, Person(name: 'Visible'));
-      final metadata = (await CrdtDataRow.db.findFirstRow(
-        testSession,
-        where: (t) => t.uuidRowId.equals(person.id),
-      ))!;
-      final events = await _record(Person.db.watch(session, throttle: null));
+      events = await _record(Person.db.watch(session, throttle: null));
       await _settle();
 
       await CrdtDataRow.db.upsertRow(
@@ -230,25 +275,36 @@ void main() {
       );
       await _waitFor(() => events.last.isEmpty);
       await _settle();
-      final afterHide = events.length;
-      await City.db.insertRow(session, City(name: 'Unrelated 1'));
-      await _settle();
-      await City.db.insertRow(session, City(name: 'Unrelated 2'));
-      await _settle();
+      afterHide = events.length;
+    });
 
-      expect(events.first.single.id, person.id);
-      expect(events.last, isEmpty);
-      expect(events, hasLength(afterHide));
-    },
-  );
+    group('when unrelated cities are subsequently inserted,', () {
+      setUp(() async {
+        await City.db.insertRow(session, City(name: 'Unrelated 1'));
+        await _settle();
+        await City.db.insertRow(session, City(name: 'Unrelated 2'));
+        await _settle();
+      });
 
-  test(
-    'Given an active person watch after a standalone metadata SQL update, '
-    'when unrelated cities are subsequently inserted, '
-    'then the update does not permanently disable metadata filtering.',
-    () async {
-      final person = await Person.db.insertRow(session, Person(name: 'Visible'));
-      final events = await _record(Person.db.watch(session, throttle: null));
+      test('then the watch has refreshed without the person.', () {
+        expect(events.first.single.id, person.id);
+        expect(events.last, isEmpty);
+      });
+
+      test('then metadata filtering resumes without reemitting the person query.', () {
+        expect(events, hasLength(afterHide));
+      });
+    });
+  });
+
+  group('Given an active person watch after a standalone metadata SQL update,', () {
+    late Person person;
+    late List<List<Person>> events;
+    late int afterHide;
+
+    setUp(() async {
+      person = await Person.db.insertRow(session, Person(name: 'Visible'));
+      events = await _record(Person.db.watch(session, throttle: null));
       await _settle();
 
       await session.db.unsafeExecute(
@@ -257,72 +313,104 @@ void main() {
       );
       await _waitFor(() => events.last.isEmpty);
       await _settle();
-      final afterHide = events.length;
-      await City.db.insertRow(session, City(name: 'Unrelated 1'));
-      await _settle();
-      await City.db.insertRow(session, City(name: 'Unrelated 2'));
-      await _settle();
+      afterHide = events.length;
+    });
 
-      expect(events.first.single.id, person.id);
-      expect(events.last, isEmpty);
-      expect(events, hasLength(afterHide));
-    },
-  );
+    group('when unrelated cities are subsequently inserted,', () {
+      setUp(() async {
+        await City.db.insertRow(session, City(name: 'Unrelated 1'));
+        await _settle();
+        await City.db.insertRow(session, City(name: 'Unrelated 2'));
+        await _settle();
+      });
 
-  test(
-    'Given two watched persons and a standalone metadata write, '
-    'when a constraint failure retains the first row visibility change, '
-    'then the watch refreshes that change and resumes filtering unrelated writes.',
-    () async {
-      final people = await Person.db.insert(session, [
+      test('then the watch has refreshed without the person.', () {
+        expect(events.first.single.id, person.id);
+        expect(events.last, isEmpty);
+      });
+
+      test('then the update does not permanently disable metadata filtering.', () {
+        expect(events, hasLength(afterHide));
+      });
+    });
+  });
+
+  group('Given two watched persons,', () {
+    late List<Person> people;
+    late List<CrdtDataRow> metadata;
+    late List<List<Person>> events;
+
+    setUp(() async {
+      people = await Person.db.insert(session, [
         Person(name: 'First'),
         Person(name: 'Second'),
       ]);
-      final metadata = await CrdtDataRow.db.find(testSession, orderBy: (t) => t.id);
-      final first = metadata.first;
-      final events = await _record(Person.db.watch(session, throttle: null));
+      metadata = await CrdtDataRow.db.find(testSession, orderBy: (t) => t.id);
+      events = await _record(Person.db.watch(session, throttle: null));
       await _settle();
+    });
 
-      final failure = session.db.unsafeExecute(
-        'UPDATE OR FAIL "crdt_data_rows" '
-        'SET "visibility" = ${CrdtDataRowVisibility.foreignKeyCascade.index}, '
-        '"id" = ${first.id} '
-        'WHERE "id" IN (${metadata.map((row) => row.id).join(',')})',
-      );
-      await expectLater(
-        failure,
-        throwsA(
-          predicate<Object>(
-            (error) => error.toString().contains(
-              'UNIQUE constraint failed: crdt_data_rows.id',
-            ),
-          ),
-        ),
-      );
-      await _waitFor(() => events.last.length == 1);
-      final stored = await CrdtDataRow.db.find(testSession, orderBy: (t) => t.id);
-      await _settle();
-      final afterFailure = events.length;
-      await City.db.insertRow(session, City(name: 'Unrelated'));
-      await _settle();
+    group(
+      'when a failing standalone metadata write keeps its first row change before an unrelated city insert,',
+      () {
+        Object? failure;
+        late List<CrdtDataRow> stored;
+        late int afterFailure;
 
-      expect(stored.first.visibility, CrdtDataRowVisibility.foreignKeyCascade);
-      expect(stored.last.visibility, CrdtDataRowVisibility.userInsert);
-      expect(
-        events.last.single.id,
-        people.singleWhere((p) => p.id != first.uuidRowId).id,
-      );
-      expect(events, hasLength(afterFailure));
-    },
-  );
+        setUp(() async {
+          failure = null;
+          try {
+            await session.db.unsafeExecute(
+              'UPDATE OR FAIL "crdt_data_rows" '
+              'SET "visibility" = ${CrdtDataRowVisibility.foreignKeyCascade.index}, '
+              '"id" = ${metadata.first.id} '
+              'WHERE "id" IN (${metadata.map((row) => row.id).join(',')})',
+            );
+          } on Object catch (error) {
+            failure = error;
+          }
+          await _waitFor(() => events.last.length == 1);
+          stored = await CrdtDataRow.db.find(testSession, orderBy: (t) => t.id);
+          await _settle();
+          afterFailure = events.length;
+          await City.db.insertRow(session, City(name: 'Unrelated'));
+          await _settle();
+        });
 
-  test(
-    'Given a person watch with a schema-qualified city dependency, '
-    'when a city changes, '
-    'then SQLite notifications refresh the person query.',
-    () async {
-      final person = await Person.db.insertRow(session, Person(name: 'Person'));
-      final events = await _record(
+        test('then the write fails on the unique metadata id.', () {
+          expect(
+            failure.toString(),
+            contains('UNIQUE constraint failed: crdt_data_rows.id'),
+          );
+        });
+
+        test('then only the first row retains its visibility change.', () {
+          expect(stored.first.visibility, CrdtDataRowVisibility.foreignKeyCascade);
+          expect(stored.last.visibility, CrdtDataRowVisibility.userInsert);
+        });
+
+        test('then the watch refreshes to show only the second person.', () {
+          expect(
+            events.last.single.id,
+            people.singleWhere((p) => p.id != metadata.first.uuidRowId).id,
+          );
+        });
+
+        test('then the unrelated city does not reemit the person query.', () {
+          expect(events, hasLength(afterFailure));
+        });
+      },
+    );
+  });
+
+  group('Given a person watch with a schema-qualified city dependency,', () {
+    late Person person;
+    late List<List<Person>> events;
+    late int before;
+
+    setUp(() async {
+      person = await Person.db.insertRow(session, Person(name: 'Person'));
+      events = await _record(
         Person.db.watch(
           session,
           throttle: null,
@@ -330,14 +418,21 @@ void main() {
         ),
       );
       await _settle();
-      final before = events.length;
+      before = events.length;
+    });
 
-      await City.db.insertRow(testSession, City(name: 'City'));
-      await _waitFor(() => events.length > before);
+    group('when a city changes,', () {
+      setUp(() async {
+        await City.db.insertRow(testSession, City(name: 'City'));
+        await _waitFor(() => events.length > before);
+      });
 
-      expect(events.last.single.id, person.id);
-    },
-  );
+      test('then SQLite notifications refresh the person query.', () {
+        expect(events, hasLength(greaterThan(before)));
+        expect(events.last.single.id, person.id);
+      });
+    });
+  });
 
   test(
     'Given visible, deleted, and inaccessible persons, '
@@ -799,26 +894,56 @@ void main() {
       expect(result.map((row) => row.toJson()), found.map((row) => row.toJson()));
     },
   );
-  test(
-    'Given a person watch, '
-    'when another table is inserted updated and deleted, '
-    'then its CRDT metadata and space clock do not reemit the person query.',
-    () async {
-      await Person.db.insertRow(session, Person(name: 'Watched'));
-      final events = await _record(Person.db.watch(session, throttle: null));
 
-      await _settle();
-      final beforeCity = events.length;
+  group('Given a person watch,', () {
+    late Person person;
+    late List<List<Person>> events;
 
-      final city = await City.db.insertRow(session, City(name: 'Unrelated'));
-      await City.db.updateRow(session, city.copyWith(name: 'Renamed'));
-      await City.db.deleteRow(session, city);
-      await _settle();
+    setUp(() async {
+      person = await Person.db.insertRow(session, Person(name: 'Watched'));
+      events = await _record(Person.db.watch(session, throttle: null));
+    });
 
-      expect(events, hasLength(beforeCity));
-      expect(events.every((rows) => rows.single.name == 'Watched'), isTrue);
-    },
-  );
+    group('when another table is inserted, updated, and deleted,', () {
+      late int beforeCity;
+
+      setUp(() async {
+        await _settle();
+        beforeCity = events.length;
+
+        final city = await City.db.insertRow(session, City(name: 'Unrelated'));
+        await City.db.updateRow(session, city.copyWith(name: 'Renamed'));
+        await City.db.deleteRow(session, city);
+        await _settle();
+      });
+
+      test(
+        'then its CRDT metadata and space clock do not reemit the person query.',
+        () {
+          expect(events, hasLength(beforeCity));
+        },
+      );
+
+      test('then every emission shows the watched person.', () {
+        expect(events.every((rows) => rows.single.name == 'Watched'), isTrue);
+      });
+    });
+
+    group(
+      'when a local update writes the same values and advances only its clock,',
+      () {
+        setUp(() async {
+          await Person.db.updateRow(session, person);
+          await _waitFor(() => events.length > 1);
+        });
+
+        test('then native domain notifications may reemit the unchanged row.', () {
+          expect(events, hasLength(greaterThan(1)));
+          expect(events.every((rows) => rows.single.name == 'Watched'), isTrue);
+        });
+      },
+    );
+  });
 
   group('Given a person watch after unrelated space CRUD through Offline Sync,', () {
     late City city;
@@ -852,17 +977,20 @@ void main() {
       beforeDelete = events.length;
     });
 
-    test(
-      'when city visibility changes, '
-      'then unrelated metadata still does not reemit the person query.',
-      () async {
+    group('when city visibility changes,', () {
+      setUp(() async {
         await City.db.deleteRow(session, city);
         await _settle();
+      });
 
+      test('then unrelated metadata still does not reemit the person query.', () {
         expect(events, hasLength(beforeDelete));
+      });
+
+      test('then the watch still shows the watched person.', () {
         expect(events.last.single.name, 'Watched');
-      },
-    );
+      });
+    });
   });
 
   group('Given independent person and city watches,', () {
@@ -880,48 +1008,57 @@ void main() {
       beforeRawSql = personEvents.length;
     });
 
-    test(
-      'when raw reads and city renames precede a city visibility change, '
-      'then city notifications arrive while person metadata stays filtered.',
-      () async {
+    group('when raw reads and city renames precede a city visibility change,', () {
+      late String firstRename;
+      late String secondRename;
+
+      setUp(() async {
         await session.db.unsafeQuery('SELECT 1');
         await session.db.unsafeSimpleQuery('SELECT "name" FROM "person"');
         await session.db.unsafeExecute(
           "UPDATE city SET name = 'Raw execute'",
         );
         await _waitFor(() => cityEvents.last.single.name == 'Raw execute');
-        final firstRename = cityEvents.last.single.name;
+        firstRename = cityEvents.last.single.name;
 
         await session.db.unsafeSimpleExecute(
           "UPDATE city SET name = 'Raw simple execute'",
         );
         await _waitFor(() => cityEvents.last.single.name == 'Raw simple execute');
-        final secondRename = cityEvents.last.single.name;
+        secondRename = cityEvents.last.single.name;
 
         await City.db.deleteRow(session, city);
         await _waitFor(() => cityEvents.last.isEmpty);
         await _settle();
+      });
 
+      test('then the city watch receives both raw renames.', () {
         expect(firstRename, 'Raw execute');
         expect(secondRename, 'Raw simple execute');
+      });
+
+      test('then the city watch hides the deleted city.', () {
         expect(cityEvents.last, isEmpty);
+      });
+
+      test('then person metadata stays filtered.', () {
         expect(personEvents, hasLength(beforeRawSql));
         expect(personEvents.last.single.name, 'Watched');
-      },
-    );
+      });
+    });
   });
 
-  test(
-    'Given a watched person and a newer inbound rename, '
-    'when the rename is merged and replayed, '
-    'then only the first merge reemits the query.',
-    () async {
+  group('Given a watched person and a newer inbound rename,', () {
+    late CrdtMergeUpdate rename;
+    late List<List<Person>> events;
+
+    setUp(() async {
       final person = await Person.db.insertRow(session, Person(name: 'Before'));
       final row = (await CrdtDataRow.db.findFirstRow(
         testSession,
         where: (t) => t.uuidRowId.equals(person.id),
       ))!;
-      final rename = CrdtMergeUpdate(
+      rename = CrdtMergeUpdate(
         uuidSpaceId: testCrdtUserId,
         tableName: Person.t.tableName,
         uuidRowId: person.id!,
@@ -931,111 +1068,147 @@ void main() {
         columnName: 'name',
         value: 'After',
       );
-      final events = await _record(Person.db.watch(session, throttle: null));
+      events = await _record(Person.db.watch(session, throttle: null));
+    });
 
-      await session.db.mergeChanges([rename]);
-      await _waitFor(() => events.last.single.name == 'After');
-      await _settle();
-      final beforeReplay = events.length;
-      await session.db.mergeChanges([rename]);
-      await _settle();
+    group('when the rename is merged and replayed,', () {
+      late int beforeReplay;
 
-      expect(events.first.single.name, 'Before');
-      expect(events.last.single.name, 'After');
-      expect(events, hasLength(beforeReplay));
-    },
-  );
+      setUp(() async {
+        await session.db.mergeChanges([rename]);
+        await _waitFor(() => events.last.single.name == 'After');
+        await _settle();
+        beforeReplay = events.length;
+        await session.db.mergeChanges([rename]);
+        await _settle();
+      });
 
-  test(
-    'Given a person watch and a shared space containing only cities, '
-    'when that space is granted and revoked, '
-    'then the person watch never exposes rows from that space.',
-    () async {
-      final owner = const Uuid().v7obj();
+      test('then the watch moves from the old name to the new one.', () {
+        expect(events.first.single.name, 'Before');
+        expect(events.last.single.name, 'After');
+      });
+
+      test('then only the first merge reemits the query.', () {
+        expect(events, hasLength(beforeReplay));
+      });
+    });
+  });
+
+  group('Given a person watch and a shared space containing only cities,', () {
+    late UuidValue owner;
+    late List<List<Person>> events;
+
+    setUp(() async {
+      owner = const Uuid().v7obj();
       await session.db.transactionForUser(
         owner,
         (tx) => City.db.insertRow(session, City(name: 'Shared'), transaction: tx),
       );
-      final events = await _record(Person.db.watch(session, throttle: null));
+      events = await _record(Person.db.watch(session, throttle: null));
+    });
 
-      await _projectMembership([
-        OfflineSyncSpaceGrant(uuidSpaceId: owner, role: OfflineSyncSpaceRole.readOnly),
-      ]);
-      await _projectMembership([]);
-      await _settle();
+    group('when that space is granted and revoked,', () {
+      setUp(() async {
+        await _projectMembership([
+          OfflineSyncSpaceGrant(
+            uuidSpaceId: owner,
+            role: OfflineSyncSpaceRole.readOnly,
+          ),
+        ]);
+        await _projectMembership([]);
+        await _settle();
+      });
 
-      expect(events, everyElement(isEmpty));
-    },
-  );
+      test('then the person watch never exposes rows from that space.', () {
+        expect(events, everyElement(isEmpty));
+      });
+    });
+  });
 
-  test(
-    'Given a shared person whose membership watch is waiting to read, '
-    'when a domain refresh observes a grant before it is revoked, '
-    'then the delayed membership notification removes the shared person.',
-    () async {
+  group('Given a shared person whose membership watch is waiting to read,', () {
+    late Person shared;
+    late OfflineSyncSpace space;
+    late _WatchReadGateDatabase gate;
+    late List<List<Person>> events;
+
+    setUp(() async {
       final owner = const Uuid().v7obj();
-      final shared = await session.db.transactionForUser(
+      shared = await session.db.transactionForUser(
         owner,
         (tx) => Person.db.insertRow(session, Person(name: 'Shared'), transaction: tx),
       );
-      final space = (await OfflineSyncSpace.db.findFirstRow(
+      space = (await OfflineSyncSpace.db.findFirstRow(
         testSession,
         where: (t) => t.uuidSpaceId.equals(owner),
       ))!;
-      final gate = _WatchReadGateDatabase(testSession.db);
+      gate = _WatchReadGateDatabase(testSession.db);
       final watched = OfflineSyncDatabase(
         gate,
         syncTables: testSyncTables,
         persistentUserId: testCrdtUserId,
       );
-      final events = await _record(watched.watch<Person>(throttle: null));
+      events = await _record(watched.watch<Person>(throttle: null));
       await _settle();
       gate.holdMembershipReads();
       addTearDown(gate.releaseMembershipReads);
+    });
 
-      final grant = await _grant(space);
-      await gate.membershipReadStarted.future;
-      await Person.db.updateRow(
-        testSession,
-        shared.copyWith(name: 'Renamed'),
-        columns: (t) => [t.name],
-      );
-      await _waitFor(() => events.last.isNotEmpty);
-      final granted = events.last;
-      await OfflineSyncSpaceMember.db.deleteRow(testSession, grant);
-      gate.releaseMembershipReads();
-      await _waitFor(() => events.last.isEmpty);
+    group('when a domain refresh observes a grant before it is revoked,', () {
+      late List<Person> granted;
 
-      expect(events.first, isEmpty);
-      expect(granted.single.id, shared.id);
-      expect(events.last, isEmpty);
-    },
-  );
+      setUp(() async {
+        final grant = await _grant(space);
+        await gate.membershipReadStarted.future;
+        await Person.db.updateRow(
+          testSession,
+          shared.copyWith(name: 'Renamed'),
+          columns: (t) => [t.name],
+        );
+        await _waitFor(() => events.last.isNotEmpty);
+        granted = events.last;
+        await OfflineSyncSpaceMember.db.deleteRow(testSession, grant);
+        gate.releaseMembershipReads();
+        await _waitFor(() => events.last.isEmpty);
+      });
 
-  test(
-    'Given a person query waiting to read after sampling membership, '
-    'when a shared space is granted and then revoked before membership notification, '
-    'then the query cannot retain access from between its membership reads.',
-    () async {
-      final personal = await Person.db.insertRow(session, Person(name: 'Personal'));
+      test('then the domain refresh exposes the granted shared person.', () {
+        expect(events.first, isEmpty);
+        expect(granted.single.id, shared.id);
+      });
+
+      test('then the delayed membership notification removes the shared person.', () {
+        expect(events.last, isEmpty);
+      });
+    });
+  });
+
+  group('Given a person query waiting to read after sampling membership,', () {
+    late Person personal;
+    late OfflineSyncSpace space;
+    late _WatchReadGateDatabase gate;
+    late List<List<Person>> events;
+    late int before;
+
+    setUp(() async {
+      personal = await Person.db.insertRow(session, Person(name: 'Personal'));
       final owner = const Uuid().v7obj();
       await session.db.transactionForUser(
         owner,
         (tx) => Person.db.insertRow(session, Person(name: 'Shared'), transaction: tx),
       );
-      final space = (await OfflineSyncSpace.db.findFirstRow(
+      space = (await OfflineSyncSpace.db.findFirstRow(
         testSession,
         where: (t) => t.uuidSpaceId.equals(owner),
       ))!;
-      final gate = _WatchReadGateDatabase(testSession.db);
+      gate = _WatchReadGateDatabase(testSession.db);
       final watched = OfflineSyncDatabase(
         gate,
         syncTables: testSyncTables,
         persistentUserId: testCrdtUserId,
       );
-      final events = await _record(watched.watch<Person>(throttle: null));
+      events = await _record(watched.watch<Person>(throttle: null));
       await _settle();
-      final before = events.length;
+      before = events.length;
       gate
         ..holdMembershipReads()
         ..holdTypedRead();
@@ -1048,24 +1221,39 @@ void main() {
         columns: (t) => [t.name],
       );
       await gate.typedReadStarted.future;
-      final grant = await _grant(space);
-      await gate.membershipReadStarted.future;
-      gate.releaseTypedRead();
-      await _waitFor(() => events.length > before);
-      await OfflineSyncSpaceMember.db.deleteRow(testSession, grant);
-      gate.releaseMembershipReads();
-      await _settle();
+    });
 
-      expect(events.last.map((row) => row.id), [personal.id]);
-    },
-  );
+    group(
+      'when a shared space is granted and then revoked before membership notification,',
+      () {
+        setUp(() async {
+          final grant = await _grant(space);
+          await gate.membershipReadStarted.future;
+          gate.releaseTypedRead();
+          await _waitFor(() => events.length > before);
+          await OfflineSyncSpaceMember.db.deleteRow(testSession, grant);
+          gate.releaseMembershipReads();
+          await _settle();
+        });
 
-  test(
-    'Given a person query that sampled a granted shared space, '
-    'when the revoke membership notification arrives before that query finishes, '
-    'then the watch refreshes without the shared person.',
-    () async {
-      final personal = await Person.db.insertRow(session, Person(name: 'Personal'));
+        test(
+          'then the query cannot retain access from between its membership reads.',
+          () {
+            expect(events.last.map((row) => row.id), [personal.id]);
+          },
+        );
+      },
+    );
+  });
+
+  group('Given a person query that sampled a granted shared space,', () {
+    late Person personal;
+    late OfflineSyncSpaceMember grant;
+    late _WatchReadGateDatabase gate;
+    late List<List<Person>> events;
+
+    setUp(() async {
+      personal = await Person.db.insertRow(session, Person(name: 'Personal'));
       final owner = const Uuid().v7obj();
       await session.db.transactionForUser(
         owner,
@@ -1075,64 +1263,87 @@ void main() {
         testSession,
         where: (t) => t.uuidSpaceId.equals(owner),
       ))!;
-      final gate = _WatchReadGateDatabase(testSession.db);
+      gate = _WatchReadGateDatabase(testSession.db);
       final watched = OfflineSyncDatabase(
         gate,
         syncTables: testSyncTables,
         persistentUserId: testCrdtUserId,
       );
-      final events = await _record(watched.watch<Person>(throttle: null));
+      events = await _record(watched.watch<Person>(throttle: null));
       await _settle();
       gate.holdTypedRead();
       addTearDown(gate.releaseTypedRead);
 
-      final grant = await _grant(space);
+      grant = await _grant(space);
       await gate.typedReadStarted.future;
-      final readsBeforeRevoke = gate.membershipReadsCompleted;
-      await OfflineSyncSpaceMember.db.deleteRow(testSession, grant);
-      await _waitFor(() => gate.membershipReadsCompleted > readsBeforeRevoke);
-      gate.releaseTypedRead();
-      await _waitFor(() => events.any((rows) => rows.length == 2));
-      await _settle();
+    });
 
-      expect(events.first.map((row) => row.id), [personal.id]);
-      expect(events.last.map((row) => row.id), [personal.id]);
-    },
-  );
+    group(
+      'when the revoke membership notification arrives before that query finishes,',
+      () {
+        setUp(() async {
+          final readsBeforeRevoke = gate.membershipReadsCompleted;
+          await OfflineSyncSpaceMember.db.deleteRow(testSession, grant);
+          await _waitFor(() => gate.membershipReadsCompleted > readsBeforeRevoke);
+          gate.releaseTypedRead();
+          await _waitFor(() => events.any((rows) => rows.length == 2));
+          await _settle();
+        });
 
-  test(
-    'Given a granted shared person and an active watch, '
-    'when the same grants are announced and their role changes, '
-    'then unchanged read access does not reemit the query.',
-    () async {
-      final owner = const Uuid().v7obj();
+        test('then the watch refreshes without the shared person.', () {
+          expect(events.first.map((row) => row.id), [personal.id]);
+          expect(events.last.map((row) => row.id), [personal.id]);
+        });
+      },
+    );
+  });
+
+  group('Given a granted shared person and an active watch,', () {
+    late UuidValue owner;
+    late List<OfflineSyncSpaceGrant> grants;
+    late List<List<Person>> events;
+    late int beforeAnnouncement;
+
+    setUp(() async {
+      owner = const Uuid().v7obj();
       await session.db.transactionForUser(
         owner,
         (tx) => Person.db.insertRow(session, Person(name: 'Shared'), transaction: tx),
       );
-      final grants = [
+      grants = [
         OfflineSyncSpaceGrant(uuidSpaceId: owner, role: OfflineSyncSpaceRole.readOnly),
       ];
       await _projectMembership(grants);
-      final events = await _record(Person.db.watch(session, throttle: null));
+      events = await _record(Person.db.watch(session, throttle: null));
 
       await _settle();
-      final beforeAnnouncement = events.length;
+      beforeAnnouncement = events.length;
+    });
 
-      await session.db.mergeChanges([]);
-      await _projectMembership(grants);
-      await _projectMembership([
-        OfflineSyncSpaceGrant(uuidSpaceId: owner, role: OfflineSyncSpaceRole.readWrite),
-      ]);
-      await _settle();
+    group('when the same grants are announced and their role changes,', () {
+      setUp(() async {
+        await session.db.mergeChanges([]);
+        await _projectMembership(grants);
+        await _projectMembership([
+          OfflineSyncSpaceGrant(
+            uuidSpaceId: owner,
+            role: OfflineSyncSpaceRole.readWrite,
+          ),
+        ]);
+        await _settle();
+      });
 
-      expect(events, hasLength(beforeAnnouncement));
-      expect(events.every((rows) => rows.single.name == 'Shared'), isTrue);
-    },
-  );
+      test('then unchanged read access does not reemit the query.', () {
+        expect(events, hasLength(beforeAnnouncement));
+      });
+
+      test('then every emission shows the shared person.', () {
+        expect(events.every((rows) => rows.single.name == 'Shared'), isTrue);
+      });
+    });
+  });
 
   group('Given a watched person under a cascading organization and city,', () {
-    late City city;
     late Person person;
     late CrdtMergeDelete deleted;
     late Map<String, dynamic> before;
@@ -1140,7 +1351,7 @@ void main() {
     late List<Person> initial;
 
     setUp(() async {
-      city = await City.db.insertRow(session, City(name: 'Parent'));
+      final city = await City.db.insertRow(session, City(name: 'Parent'));
       final organization = await Organization.db.insertRow(
         session,
         Organization(name: 'Child', cityId: city.id),
@@ -1168,92 +1379,124 @@ void main() {
       );
     });
 
-    test(
-      'when an inbound city deletion and restoration are merged, '
-      'then the person disappears and returns without a domain write.',
-      () async {
-        final hiddenTables = await session.db.mergeChanges([deleted]);
-        final hidden = await _until(events, (rows) => rows.isEmpty);
-        final restoredTables = await session.db.mergeChanges([
+    group('when an inbound city deletion and restoration are merged,', () {
+      late Set<String> hiddenTables;
+      late List<Person> hidden;
+      late Set<String> restoredTables;
+      late List<Person> restored;
+      late Map<String, dynamic> after;
+
+      setUp(() async {
+        hiddenTables = await session.db.mergeChanges([deleted]);
+        hidden = await _until(events, (rows) => rows.isEmpty);
+        restoredTables = await session.db.mergeChanges([
           deleted.copyWith(
             hlcCounter: 1,
             clFlag: 3,
             reason: CrdtDataDeletedReason.userInsert,
           ),
         ]);
-        final restored = await _until(events, (rows) => rows.isNotEmpty);
-        final after = (await Person.db.findById(testSession, person.id!))!.toJson();
+        restored = await _until(events, (rows) => rows.isNotEmpty);
+        after = (await Person.db.findById(testSession, person.id!))!.toJson();
+      });
 
+      test('then the person disappears and returns.', () {
         expect(initial.single.id, person.id);
         expect(hidden, isEmpty);
         expect(restored.single.id, person.id);
+      });
+
+      test('then the person domain row is not written.', () {
         expect(after, before);
+      });
+
+      test('then both merges report the city, organization, and person tables.', () {
         expect(hiddenTables, {
           City.t.tableName,
           Organization.t.tableName,
           Person.t.tableName,
         });
         expect(restoredTables, hiddenTables);
-      },
-    );
+      });
+    });
   });
 
-  test(
-    'Given a person watch and a caller-owned transaction, '
-    'when a person insert is rolled back to a savepoint before a city commits, '
-    'then the person stays absent while the city is committed.',
-    () async {
-      final events = await _record(Person.db.watch(session, throttle: null));
+  group('Given an active person watch,', () {
+    late List<List<Person>> events;
 
-      await testSession.db.transaction((tx) async {
-        final savepoint = await tx.createSavepoint();
-        await Person.db.insertRow(
-          session,
-          Person(name: 'Rolled back'),
-          transaction: tx,
-        );
-        await savepoint.rollback();
-        await savepoint.release();
-        await City.db.insertRow(session, City(name: 'Committed'), transaction: tx);
-      });
-      await _settle();
-      final persons = await Person.db.find(session);
-      final cities = await City.db.find(session);
+    setUp(() async {
+      events = await _record(Person.db.watch(session, throttle: null));
+    });
 
-      expect(events, everyElement(isEmpty));
-      expect(persons, isEmpty);
-      expect(cities.single.name, 'Committed');
-    },
-  );
+    group(
+      'when a caller-owned transaction rolls a person insert back to a savepoint before committing a city,',
+      () {
+        late List<Person> persons;
+        late List<City> cities;
 
-  test(
-    'Given an active person watch, '
-    'when a transaction inserts a person and cancels, '
-    'then no uncommitted or rolled back result is emitted.',
-    () async {
-      final events = await _record(Person.db.watch(session, throttle: null));
+        setUp(() async {
+          await testSession.db.transaction((tx) async {
+            final savepoint = await tx.createSavepoint();
+            await Person.db.insertRow(
+              session,
+              Person(name: 'Rolled back'),
+              transaction: tx,
+            );
+            await savepoint.rollback();
+            await savepoint.release();
+            await City.db.insertRow(session, City(name: 'Committed'), transaction: tx);
+          });
+          await _settle();
+          persons = await Person.db.find(session);
+          cities = await City.db.find(session);
+        });
+
+        test('then the person stays absent from the watch and from find.', () {
+          expect(events, everyElement(isEmpty));
+          expect(persons, isEmpty);
+        });
+
+        test('then the city is committed.', () {
+          expect(cities.single.name, 'Committed');
+        });
+      },
+    );
+
+    group('when a transaction inserts a person and cancels,', () {
       late List<List<Person>> duringTransaction;
 
-      await testSession.db.transaction((tx) async {
-        await Person.db.insertRow(session, Person(name: 'Cancelled'), transaction: tx);
+      setUp(() async {
+        await testSession.db.transaction((tx) async {
+          await Person.db.insertRow(
+            session,
+            Person(name: 'Cancelled'),
+            transaction: tx,
+          );
+          await _settle();
+          duringTransaction = List.of(events);
+          await tx.cancel();
+        });
         await _settle();
-        duringTransaction = List.of(events);
-        await tx.cancel();
       });
-      await _settle();
 
-      expect(duringTransaction, [isEmpty]);
-      expect(events, [isEmpty]);
-    },
-  );
+      test('then no uncommitted result is emitted during the transaction.', () {
+        expect(duringTransaction, [isEmpty]);
+      });
 
-  test(
-    'Given a city watch with citizens and their organizations, '
-    'when only a nested organization is renamed, '
-    'then the included object refreshes.',
-    () async {
-      final city = await City.db.insertRow(session, City(name: 'Home'));
-      final organization = await Organization.db.insertRow(
+      test('then no rolled back result is emitted after it.', () {
+        expect(events, [isEmpty]);
+      });
+    });
+  });
+
+  group('Given a city watch with citizens and their organizations,', () {
+    late City city;
+    late Organization organization;
+    late StreamIterator<List<City>> events;
+
+    setUp(() async {
+      city = await City.db.insertRow(session, City(name: 'Home'));
+      organization = await Organization.db.insertRow(
         session,
         Organization(name: 'Before'),
       );
@@ -1261,7 +1504,7 @@ void main() {
         session,
         Person(name: 'Citizen', cityId: city.id, organizationId: organization.id),
       );
-      final events = _watch(
+      events = _watch(
         City.db.watch(
           session,
           include: City.include(
@@ -1273,26 +1516,36 @@ void main() {
         ),
       );
       await _next(events);
+    });
 
-      await Organization.db.updateRow(session, organization.copyWith(name: 'After'));
-      final result = await _until(
-        events,
-        (rows) => rows.single.citizens!.single.organization!.name == 'After',
-      );
+    group('when only a nested organization is renamed,', () {
+      late List<City> result;
 
-      expect(result.single.id, city.id);
-      expect(result.single.citizens!.single.organization!.name, 'After');
-    },
-  );
+      setUp(() async {
+        await Organization.db.updateRow(session, organization.copyWith(name: 'After'));
+        result = await _until(
+          events,
+          (rows) => rows.single.citizens!.single.organization!.name == 'After',
+        );
+      });
 
-  test(
-    'Given a person watch with an explicit untracked space dependency, '
-    'when that metadata table changes, '
-    'then ordinary SQLite notifications still refresh the query.',
-    () async {
-      final person = await Person.db.insertRow(session, Person(name: 'Person'));
-      final space = const Uuid().v7obj();
-      final events = _watch(
+      test('then the included object refreshes.', () {
+        expect(result.single.id, city.id);
+        expect(result.single.citizens!.single.organization!.name, 'After');
+      });
+    });
+  });
+
+  group('Given a person watch with an explicit untracked space dependency,', () {
+    late Person person;
+    late UuidValue space;
+    late StreamIterator<List<Person>> events;
+    late List<Person> initial;
+
+    setUp(() async {
+      person = await Person.db.insertRow(session, Person(name: 'Person'));
+      space = const Uuid().v7obj();
+      events = _watch(
         Person.db.watch(
           session,
           where: (t) => Expression(
@@ -1303,52 +1556,76 @@ void main() {
           throttle: null,
         ),
       );
-      final initial = await _next(events);
+      initial = await _next(events);
+    });
 
-      await OfflineSyncSpace.db.insertRow(
-        testSession,
-        OfflineSyncSpace(uuidSpaceId: space),
-      );
-      final result = await _until(events, (rows) => rows.isNotEmpty);
+    group('when that metadata table changes,', () {
+      late List<Person> result;
 
-      expect(initial, isEmpty);
-      expect(result.single.id, person.id);
-    },
-  );
+      setUp(() async {
+        await OfflineSyncSpace.db.insertRow(
+          testSession,
+          OfflineSyncSpace(uuidSpaceId: space),
+        );
+        result = await _until(events, (rows) => rows.isNotEmpty);
+      });
 
-  test(
-    'Given a person watch with a one second throttle, '
-    'when several writes commit within that interval, '
-    'then the next emission contains the latest committed state.',
-    () async {
-      final events = await _record(
+      test('then ordinary SQLite notifications still refresh the query.', () {
+        expect(initial, isEmpty);
+        expect(result.single.id, person.id);
+      });
+    });
+  });
+
+  group('Given a person watch with a one second throttle,', () {
+    late List<List<Person>> events;
+
+    setUp(() async {
+      events = await _record(
         Person.db.watch(
           session,
           throttle: const Duration(seconds: 1),
         ),
       );
-      final elapsed = Stopwatch()..start();
+    });
 
-      final person = await Person.db.insertRow(session, Person(name: 'First'));
-      await Person.db.updateRow(session, person.copyWith(name: 'Second'));
-      await Person.db.updateRow(session, person.copyWith(name: 'Last'));
-      await _waitFor(() => events.length >= 2);
-      final emissionTime = elapsed.elapsed;
-      await _settle();
+    group('when several writes commit within that interval,', () {
+      late Duration emissionTime;
 
-      expect(events, hasLength(2));
-      expect(events.first, isEmpty);
-      expect(events.last.single.name, 'Last');
-      expect(emissionTime, greaterThanOrEqualTo(const Duration(milliseconds: 850)));
-    },
-  );
-  test(
-    'Given a follower that already synced a granted shared person, '
-    'when another complete sync round exchanges no changes, '
-    'then the existing watch does not reemit.',
-    () async {
+      setUp(() async {
+        final elapsed = Stopwatch()..start();
+
+        final person = await Person.db.insertRow(session, Person(name: 'First'));
+        await Person.db.updateRow(session, person.copyWith(name: 'Second'));
+        await Person.db.updateRow(session, person.copyWith(name: 'Last'));
+        await _waitFor(() => events.length >= 2);
+        emissionTime = elapsed.elapsed;
+        await _settle();
+      });
+
+      test('then one emission follows the initial empty result.', () {
+        expect(events, hasLength(2));
+        expect(events.first, isEmpty);
+      });
+
+      test('then the next emission contains the latest committed state.', () {
+        expect(events.last.single.name, 'Last');
+      });
+
+      test('then the next emission waits for the throttle interval.', () {
+        expect(emissionTime, greaterThanOrEqualTo(const Duration(milliseconds: 850)));
+      });
+    });
+  });
+
+  group('Given a follower that already synced a granted shared person,', () {
+    late OfflineSyncDatabaseSession peer;
+    late List<List<Person>> events;
+    late int beforeSync;
+
+    setUp(() async {
       final peerRaw = await createAdditionalTestSession();
-      final peer = OfflineSyncDatabaseSession.wraps(
+      peer = OfflineSyncDatabaseSession.wraps(
         peerRaw,
         syncTables: testSyncTables,
         persistentUserId: testCrdtUserId,
@@ -1376,26 +1653,37 @@ void main() {
         ),
       );
       await _syncOnce(peer, session);
-      final events = await _record(Person.db.watch(session, throttle: null));
+      events = await _record(Person.db.watch(session, throttle: null));
 
       await _settle();
       // A prior commit's native event may arrive after the initial read.
-      // Measure this round after those earlier notifications have settled.
-      final beforeSync = events.length;
-      final changes = await _syncOnce(peer, session);
-      await _settle();
+      // Measure the next round after those earlier notifications have settled.
+      beforeSync = events.length;
+    });
 
-      expect(changes, isEmpty);
-      expect(events, hasLength(beforeSync));
-      expect(events.every((rows) => rows.single.name == 'Shared'), isTrue);
-    },
-  );
+    group('when another complete sync round exchanges no changes,', () {
+      late List<CrdtMergeChange> changes;
 
-  test(
-    'Given a city and a person with newer remote deletions, '
-    'when both deletions are merged and replayed, '
-    'then only the first merge reports affected tables.',
-    () async {
+      setUp(() async {
+        changes = await _syncOnce(peer, session);
+        await _settle();
+      });
+
+      test('then the round transfers no changes.', () {
+        expect(changes, isEmpty);
+      });
+
+      test('then the existing watch does not reemit.', () {
+        expect(events, hasLength(beforeSync));
+        expect(events.every((rows) => rows.single.name == 'Shared'), isTrue);
+      });
+    });
+  });
+
+  group('Given a city and a person with newer remote deletions,', () {
+    late List<CrdtMergeDelete> changes;
+
+    setUp(() async {
       final city = await City.db.insertRow(session, City(name: 'City'));
       final person = await Person.db.insertRow(session, Person(name: 'Person'));
       final rows = await CrdtDataRow.db.find(
@@ -1403,7 +1691,7 @@ void main() {
         where: (t) => t.uuidRowId.inSet({city.id!, person.id!}),
       );
       final node = const Uuid().v7obj();
-      final changes = [
+      changes = [
         for (final row in rows)
           CrdtMergeDelete(
             uuidSpaceId: testCrdtUserId,
@@ -1416,159 +1704,228 @@ void main() {
             reason: CrdtDataDeletedReason.userDelete,
           ),
       ];
+    });
 
-      final affected = await session.db.mergeChanges(changes);
-      final replayed = await session.db.mergeChanges(changes);
+    group('when both deletions are merged and replayed,', () {
+      late Set<String> affected;
+      late Set<String> replayed;
 
-      expect(affected, {City.t.tableName, Person.t.tableName});
-      expect(replayed, isEmpty);
-    },
-  );
+      setUp(() async {
+        affected = await session.db.mergeChanges(changes);
+        replayed = await session.db.mergeChanges(changes);
+      });
 
-  test(
-    'Given a paused person watch, '
-    'when a person is inserted and renamed before resuming, '
-    'then resuming reads the latest committed result.',
-    () async {
-      final events = <List<Person>>[];
-      final subscription = Person.db.watch(session, throttle: null).listen(events.add);
+      test('then the first merge reports the city and person tables.', () {
+        expect(affected, {City.t.tableName, Person.t.tableName});
+      });
+
+      test('then the replay reports no affected tables.', () {
+        expect(replayed, isEmpty);
+      });
+    });
+  });
+
+  group('Given a paused person watch,', () {
+    late List<List<Person>> events;
+    late StreamSubscription<List<Person>> subscription;
+
+    setUp(() async {
+      events = [];
+      subscription = Person.db.watch(session, throttle: null).listen(events.add);
       addTearDown(subscription.cancel);
       await _waitFor(() => events.isNotEmpty);
       subscription.pause();
+    });
 
-      final person = await Person.db.insertRow(session, Person(name: 'Before'));
-      await Person.db.updateRow(session, person.copyWith(name: 'After'));
-      await _settle();
-      final pausedEvents = List.of(events);
-      subscription.resume();
-      await _waitFor(() => events.length == 2);
+    group('when a person is inserted and renamed before resuming,', () {
+      late List<List<Person>> pausedEvents;
 
-      expect(pausedEvents, [isEmpty]);
-      expect(events.last.single.name, 'After');
-    },
-  );
-  test(
-    'Given an empty watched follower and a person on another replica, '
-    'when a complete sync round delivers that person, '
-    'then the existing subscription emits the inbound row.',
-    () async {
-      final peer = OfflineSyncDatabaseSession.wraps(
+      setUp(() async {
+        final person = await Person.db.insertRow(session, Person(name: 'Before'));
+        await Person.db.updateRow(session, person.copyWith(name: 'After'));
+        await _settle();
+        pausedEvents = List.of(events);
+        subscription.resume();
+        await _waitFor(() => events.length == 2);
+      });
+
+      test('then nothing is emitted while paused.', () {
+        expect(pausedEvents, [isEmpty]);
+      });
+
+      test('then resuming reads the latest committed result.', () {
+        expect(events.last.single.name, 'After');
+      });
+    });
+  });
+
+  group('Given an empty watched follower and a person on another replica,', () {
+    late OfflineSyncDatabaseSession peer;
+    late Person person;
+    late List<List<Person>> events;
+
+    setUp(() async {
+      peer = OfflineSyncDatabaseSession.wraps(
         await createAdditionalTestSession(),
         syncTables: testSyncTables,
         persistentUserId: testCrdtUserId,
       );
-      final person = await Person.db.insertRow(peer, Person(name: 'Arrived'));
-      final events = await _record(Person.db.watch(session, throttle: null));
+      person = await Person.db.insertRow(peer, Person(name: 'Arrived'));
+      events = await _record(Person.db.watch(session, throttle: null));
+    });
 
-      final affected = <Set<String>>[];
-      final changes = await _syncOnce(
-        peer,
-        session,
-        onMergeSuccess: (_, _, tables) => affected.add(tables),
-      );
-      await _waitFor(() => events.any((rows) => rows.isNotEmpty));
+    group('when a complete sync round delivers that person,', () {
+      late List<Set<String>> affected;
+      late List<CrdtMergeChange> changes;
 
-      expect(changes.whereType<CrdtMergeInsert>().single.uuidRowId, person.id);
-      expect(events.first, isEmpty);
-      expect(events.last.single.id, person.id);
-      expect(events.last.single.name, 'Arrived');
-      expect(affected, contains(equals({Person.t.tableName})));
+      setUp(() async {
+        affected = [];
+        changes = await _syncOnce(
+          peer,
+          session,
+          onMergeSuccess: (_, _, tables) => affected.add(tables),
+        );
+        await _waitFor(() => events.any((rows) => rows.isNotEmpty));
+      });
+
+      test('then the round carries the person insert.', () {
+        expect(changes.whereType<CrdtMergeInsert>().single.uuidRowId, person.id);
+      });
+
+      test('then the existing subscription emits the inbound row.', () {
+        expect(events.first, isEmpty);
+        expect(events.last.single.id, person.id);
+        expect(events.last.single.name, 'Arrived');
+      });
+
+      test('then the merge reports the person table as affected.', () {
+        expect(affected, contains(equals({Person.t.tableName})));
+      });
+    });
+  });
+
+  group(
+    'Given a watch and an independently initialized wrapper on the same database,',
+    () {
+      late OfflineSyncDatabaseSession writer;
+      late StreamIterator<List<Person>> events;
+      late List<Person> initial;
+
+      setUp(() async {
+        writer = OfflineSyncDatabaseSession.wraps(
+          testSession,
+          syncTables: testSyncTables,
+          persistentUserId: testCrdtUserId,
+        );
+        await writer.db.initialize();
+        events = _watch(Person.db.watch(session, throttle: null));
+        initial = await _next(events);
+      });
+
+      group('when the other wrapper inserts a person,', () {
+        late Person person;
+        late List<Person> result;
+
+        setUp(() async {
+          person = await Person.db.insertRow(writer, Person(name: 'Other wrapper'));
+          result = await _until(events, (rows) => rows.isNotEmpty);
+        });
+
+        test('then the existing watch receives the committed row.', () {
+          expect(initial, isEmpty);
+          expect(result.single.id, person.id);
+        });
+      });
     },
   );
 
-  test(
-    'Given a person watch, '
-    'when a local update writes the same values and advances only its clock, '
-    'then native domain notifications may reemit the unchanged row.',
-    () async {
-      final person = await Person.db.insertRow(session, Person(name: 'Unchanged'));
-      final events = await _record(Person.db.watch(session, throttle: null));
+  group('Given a deletion inside a transaction owned by the underlying database,', () {
+    late Person person;
+    late Completer<void> release;
+    late Future<void> transaction;
 
-      await Person.db.updateRow(session, person);
-      await _waitFor(() => events.length > 1);
-
-      expect(events, hasLength(greaterThan(1)));
-      expect(events.every((rows) => rows.single.name == 'Unchanged'), isTrue);
-    },
-  );
-  test(
-    'Given a watch and an independently initialized wrapper on the same database, '
-    'when the other wrapper inserts a person, '
-    'then the existing watch receives the committed row.',
-    () async {
-      final writer = OfflineSyncDatabaseSession.wraps(
-        testSession,
-        syncTables: testSyncTables,
-        persistentUserId: testCrdtUserId,
-      );
-      await writer.db.initialize();
-      final events = _watch(Person.db.watch(session, throttle: null));
-      final initial = await _next(events);
-
-      final person = await Person.db.insertRow(writer, Person(name: 'Other wrapper'));
-      final result = await _until(events, (rows) => rows.isNotEmpty);
-
-      expect(initial, isEmpty);
-      expect(result.single.id, person.id);
-    },
-  );
-  test(
-    'Given a deletion inside a transaction owned by the underlying database, '
-    'when a watch reads before that transaction commits, '
-    'then the later native metadata event still hides the row.',
-    () async {
-      final person = await Person.db.insertRow(session, Person(name: 'Borrowed'));
+    setUp(() async {
+      person = await Person.db.insertRow(session, Person(name: 'Borrowed'));
       final written = Completer<void>();
-      final release = Completer<void>();
+      release = Completer<void>();
       addTearDown(() {
         if (!release.isCompleted) release.complete();
       });
-      final transaction = testSession.db.transaction((tx) async {
+      transaction = testSession.db.transaction((tx) async {
         await Person.db.deleteRow(session, person, transaction: tx);
         written.complete();
         await release.future;
       });
       await written.future.timeout(const Duration(seconds: 10));
-      final events = _watch(Person.db.watch(session, throttle: null));
-      final initial = await _next(events);
+    });
 
-      release.complete();
-      await transaction;
-      final hidden = await _until(events, (rows) => rows.isEmpty);
+    group('when a watch reads before that transaction commits,', () {
+      late List<Person> initial;
+      late List<Person> hidden;
 
-      expect(initial.single.id, person.id);
-      expect(hidden, isEmpty);
-    },
-  );
+      setUp(() async {
+        final events = _watch(Person.db.watch(session, throttle: null));
+        initial = await _next(events);
 
-  test(
-    'Given an observed application transaction containing a city insert, '
-    'when it also changes person visibility directly through the delegate, '
-    'then its unclassified metadata change refreshes the person watch.',
-    () async {
-      final person = await Person.db.insertRow(session, Person(name: 'Visible'));
-      final row = (await CrdtDataRow.db.findFirstRow(
+        release.complete();
+        await transaction;
+        hidden = await _until(events, (rows) => rows.isEmpty);
+      });
+
+      test('then its first read still shows the row.', () {
+        expect(initial.single.id, person.id);
+      });
+
+      test('then the later native metadata event still hides the row.', () {
+        expect(hidden, isEmpty);
+      });
+    });
+  });
+
+  group('Given a person watch showing a visible person,', () {
+    late Person person;
+    late CrdtDataRow row;
+    late StreamIterator<List<Person>> events;
+    late List<Person> initial;
+
+    setUp(() async {
+      person = await Person.db.insertRow(session, Person(name: 'Visible'));
+      row = (await CrdtDataRow.db.findFirstRow(
         testSession,
         where: (t) => t.uuidRowId.equals(person.id),
       ))!;
-      final events = _watch(Person.db.watch(session, throttle: null));
-      final initial = await _next(events);
+      events = _watch(Person.db.watch(session, throttle: null));
+      initial = await _next(events);
+    });
 
-      await session.db.transaction((tx) async {
-        await City.db.insertRow(session, City(name: 'Known'), transaction: tx);
-        await CrdtDataRow.db.updateRow(
-          testSession,
-          row.copyWith(visibility: CrdtDataRowVisibility.userDelete),
-          columns: (t) => [t.visibility],
-          transaction: tx,
+    group(
+      'when an observed application transaction inserts a city and hides that person directly through the delegate,',
+      () {
+        late List<Person> hidden;
+
+        setUp(() async {
+          await session.db.transaction((tx) async {
+            await City.db.insertRow(session, City(name: 'Known'), transaction: tx);
+            await CrdtDataRow.db.updateRow(
+              testSession,
+              row.copyWith(visibility: CrdtDataRowVisibility.userDelete),
+              columns: (t) => [t.visibility],
+              transaction: tx,
+            );
+          });
+          hidden = await _until(events, (rows) => rows.isEmpty);
+        });
+
+        test(
+          'then its unclassified metadata change refreshes the watch without the person.',
+          () {
+            expect(initial.single.id, person.id);
+            expect(hidden, isEmpty);
+          },
         );
-      });
-      final hidden = await _until(events, (rows) => rows.isEmpty);
-
-      expect(initial.single.id, person.id);
-      expect(hidden, isEmpty);
-    },
-  );
+      },
+    );
+  });
 }
 
 StreamIterator<T> _watch<T>(Stream<T> stream) {
