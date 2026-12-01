@@ -96,6 +96,17 @@ jobs:
       #     file-path: coverage-results.txt
       #     comment-tag: coverage-results
 
+  benchmark_tests:
+    name: dart test (scale benchmark)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+
+      - name: Run scale benchmark harness tests
+        run: melos test-benchmark
+
   browser_tests:
     name: dart test (Chrome)
     runs-on: ubuntu-latest

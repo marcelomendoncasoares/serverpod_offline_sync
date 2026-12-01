@@ -314,8 +314,8 @@ The original local artifacts are not included in this repository:
   missed samples, and raised limits passed it.
 - Invalid credentials failed at preflight before workers started; SIGTERM
   during the workload stopped both workers and still wrote a failed summary. Run the harness tests from the repository root with
-`dart test benchmark/test/scale --concurrency=1`; CI runs them through
-`melos test`. They cover topology and churn scheduling, token classification,
+`dart test benchmark/test/scale --concurrency=1` or `melos test-benchmark`;
+`melos test` skips them, and CI runs them in a job of their own. They cover topology and churn scheduling, token classification,
 the verification oracle (including compensating and stale-value errors), worker
 lifecycle with real processes, telemetry races, stream metrics, payloads, and
 summary policies.
