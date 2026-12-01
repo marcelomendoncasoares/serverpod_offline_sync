@@ -70,6 +70,14 @@ jobs:
     permissions:
       pull-requests: write
       contents: read
+    # Commit hints between servers are tested through Redis.
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+    env:
+      OFFLINE_SYNC_TEST_REDIS_PORT: 6379
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
