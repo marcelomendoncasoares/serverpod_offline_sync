@@ -306,7 +306,8 @@ class _SyncSession {
             spaces,
             peer,
             id,
-            sentHlc: batch.reportedHlcs[id],
+            received: false,
+            batchHlc: batch.reportedHlcs[id],
           );
         }
         if (batch.finalForOnce) {
@@ -374,7 +375,8 @@ class _SyncSession {
             spaces,
             peer,
             entry.key,
-            receivedHlc: outcome.syncedHlc,
+            received: true,
+            batchHlc: outcome.syncedHlc,
             affectedTables: outcome.affectedTables,
           );
         }

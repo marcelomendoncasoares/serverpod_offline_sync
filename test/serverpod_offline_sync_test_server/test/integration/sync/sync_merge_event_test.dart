@@ -122,16 +122,13 @@ void main() {
           });
 
           test('then the event reports received changes only.', () {
-            final event = reports.single.event;
-
-            expect(event.receivedHlc, isNotNull);
-            expect(event.sentHlc, isNull);
+            expect(reports.single.event, isA<OfflineSyncReceivedMerge>());
           });
 
           test('then the synced HLC covers the received changes.', () {
             final event = reports.single.event;
 
-            expect(event.syncedHlc >= event.receivedHlc!, isTrue);
+            expect(event.syncedHlc >= event.batchHlc, isTrue);
           });
 
           test('then the event reports the person table as affected.', () {
@@ -169,10 +166,7 @@ void main() {
           });
 
           test('then the event reports sent changes only.', () {
-            final event = reports.single.event;
-
-            expect(event.sentHlc, isNotNull);
-            expect(event.receivedHlc, isNull);
+            expect(reports.single.event, isA<OfflineSyncSentMerge>());
           });
 
           test('then the event reports no affected tables.', () {
@@ -201,20 +195,20 @@ void main() {
           setUp(() async {
             await testClient.offlineSync.syncOnce(clientSession);
             await _waitFor(
-              () => reports.any((report) => report.event.sentHlc != null),
+              () => reports.any((report) => report.event is OfflineSyncSentMerge),
             );
           });
 
           test('then the server reports one event for the received person.', () {
             expect(
-              reports.where((report) => report.event.receivedHlc != null),
+              reports.where((report) => report.event is OfflineSyncReceivedMerge),
               hasLength(1),
             );
           });
 
           test('then the server reports one event for the sent person.', () {
             expect(
-              reports.where((report) => report.event.sentHlc != null),
+              reports.where((report) => report.event is OfflineSyncSentMerge),
               hasLength(1),
             );
           });
@@ -233,14 +227,14 @@ void main() {
 
           test('then the client reports one event for the received person.', () {
             expect(
-              clientEvents.where((event) => event.receivedHlc != null),
+              clientEvents.whereType<OfflineSyncReceivedMerge>(),
               hasLength(1),
             );
           });
 
           test('then the client reports one event for the sent person.', () {
             expect(
-              clientEvents.where((event) => event.sentHlc != null),
+              clientEvents.whereType<OfflineSyncSentMerge>(),
               hasLength(1),
             );
           });
@@ -515,7 +509,7 @@ void main() {
             });
 
             test('then the new callback receives the event.', () {
-              expect(reconfigured.single.receivedHlc, isNotNull);
+              expect(reconfigured.single, isA<OfflineSyncReceivedMerge>());
             });
 
             test('then the replaced callback receives no further event.', () {
@@ -649,14 +643,12 @@ void main() {
               // The server reports sent changes once the client's acknowledgement
               // arrives, which can be after the client finishes.
               await _waitFor(
-                () => sharedSpaceReports.any((event) => event.sentHlc != null),
+                () => sharedSpaceReports.any((event) => event is OfflineSyncSentMerge),
               );
             });
 
             test('then each upload is reported for the shared space.', () {
-              final received = sharedSpaceReports.where(
-                (event) => event.receivedHlc != null,
-              );
+              final received = sharedSpaceReports.whereType<OfflineSyncReceivedMerge>();
 
               expect(received.map((event) => event.spaceUuid), [
                 sharedSpaceId,
@@ -665,9 +657,7 @@ void main() {
             });
 
             test('then each upload is reported under its own syncing user.', () {
-              final received = sharedSpaceReports.where(
-                (event) => event.receivedHlc != null,
-              );
+              final received = sharedSpaceReports.whereType<OfflineSyncReceivedMerge>();
 
               expect(received.map((event) => event.syncingUserId), [
                 testCrdtUserId,
@@ -676,9 +666,7 @@ void main() {
             });
 
             test('then each upload is reported under its own replica.', () async {
-              final received = sharedSpaceReports.where(
-                (event) => event.receivedHlc != null,
-              );
+              final received = sharedSpaceReports.whereType<OfflineSyncReceivedMerge>();
 
               expect(received.map((event) => event.peerNodeId), [
                 await firstClientSession.db.currentNodeId(),
@@ -690,7 +678,7 @@ void main() {
               "then sending the first user's person to the second user is reported "
               'under the second user.',
               () {
-                final sent = sharedSpaceReports.where((event) => event.sentHlc != null);
+                final sent = sharedSpaceReports.whereType<OfflineSyncSentMerge>();
 
                 expect(
                   sent.map((event) => (event.syncingUserId, event.spaceUuid)),

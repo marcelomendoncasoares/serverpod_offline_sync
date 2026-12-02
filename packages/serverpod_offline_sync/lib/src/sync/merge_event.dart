@@ -11,22 +11,34 @@ typedef OfflineSyncOnMergeSuccess =
 /// Changes a sync session committed for one space.
 ///
 /// Each event reports one batch in one direction, relative to the node that
-/// observes it: [receivedHlc] after this node commits a batch from the peer,
-/// or [sentHlc] after the peer acknowledges committing a batch from this node.
+/// observes it, and its type tells which:
+///
+/// - [OfflineSyncReceivedMerge] after this node commits a batch from the peer.
+/// - [OfflineSyncSentMerge] after the peer acknowledges committing a batch
+///   from this node.
+///
 /// A batch that changes nothing for a space reports nothing for it.
 ///
 /// The event stays at space level. A replayed or stale change can merge without
 /// changing any row, and projection can change rows the batch never named, so
 /// an observer that needs row details reads the committed state.
-final class OfflineSyncMergeEvent {
-  /// Creates an event for one space and one batch.
+///
+/// ```dart
+/// switch (event) {
+///   case OfflineSyncReceivedMerge(:final affectedTables):
+///     refresh(event.spaceUuid, affectedTables);
+///   case OfflineSyncSentMerge():
+///     markUploaded(event.spaceUuid, event.batchHlc);
+/// }
+/// ```
+sealed class OfflineSyncMergeEvent {
+  /// Creates the fields every merge event shares.
   const OfflineSyncMergeEvent({
     required this.syncingUserId,
     required this.spaceUuid,
     required this.peerNodeId,
     required this.syncedHlc,
-    this.receivedHlc,
-    this.sentHlc,
+    required this.batchHlc,
     this.affectedTables = const {},
   });
 
@@ -50,13 +62,8 @@ final class OfflineSyncMergeEvent {
   /// It never decreases within a session, but it is not a unique event ID.
   final Hlc syncedHlc;
 
-  /// Highest HLC of the received batch for this space, which this node has
-  /// committed; `null` when the event reports sent changes.
-  final Hlc? receivedHlc;
-
-  /// Highest HLC this node sent for the space in a batch the peer acknowledged
-  /// committing; `null` when the event reports received changes.
-  final Hlc? sentHlc;
+  /// Highest HLC of the batch for this space.
+  final Hlc batchHlc;
 
   /// Domain tables whose rows or visibility may have changed on this node.
   ///
@@ -64,10 +71,43 @@ final class OfflineSyncMergeEvent {
   /// for sent changes and for received changes that only update sync metadata.
   final Set<String> affectedTables;
 
+  String get _name;
+
   @override
   String toString() =>
-      'OfflineSyncMergeEvent(syncingUserId: $syncingUserId, '
-      'spaceUuid: $spaceUuid, peerNodeId: $peerNodeId, '
-      'syncedHlc: $syncedHlc, receivedHlc: $receivedHlc, sentHlc: $sentHlc, '
+      '$_name(syncingUserId: $syncingUserId, spaceUuid: $spaceUuid, '
+      'peerNodeId: $peerNodeId, syncedHlc: $syncedHlc, batchHlc: $batchHlc, '
       'affectedTables: $affectedTables)';
+}
+
+/// Changes this node received from the peer and committed for one space.
+final class OfflineSyncReceivedMerge extends OfflineSyncMergeEvent {
+  /// Creates an event for a batch this node received and committed.
+  const OfflineSyncReceivedMerge({
+    required super.syncingUserId,
+    required super.spaceUuid,
+    required super.peerNodeId,
+    required super.syncedHlc,
+    required super.batchHlc,
+    super.affectedTables,
+  });
+
+  @override
+  String get _name => 'OfflineSyncReceivedMerge';
+}
+
+/// Changes this node sent for one space, which the peer acknowledged
+/// committing.
+final class OfflineSyncSentMerge extends OfflineSyncMergeEvent {
+  /// Creates an event for a batch the peer acknowledged committing.
+  const OfflineSyncSentMerge({
+    required super.syncingUserId,
+    required super.spaceUuid,
+    required super.peerNodeId,
+    required super.syncedHlc,
+    required super.batchHlc,
+  });
+
+  @override
+  String get _name => 'OfflineSyncSentMerge';
 }

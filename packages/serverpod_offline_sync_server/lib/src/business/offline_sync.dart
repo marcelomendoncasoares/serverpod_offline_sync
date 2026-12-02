@@ -162,7 +162,7 @@ extension OfflineSyncInitialize on Serverpod {
   ///
   /// pod.configureOfflineSync(
   ///   onMergeSuccess: (session, event) async {
-  ///     if (event.receivedHlc == null) return;
+  ///     if (event is! OfflineSyncReceivedMerge) return;
   ///     await notifyViewers(session, event.spaceUuid);
   ///   },
   /// );

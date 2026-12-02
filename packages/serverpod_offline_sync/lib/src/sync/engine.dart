@@ -193,9 +193,10 @@ class OfflineSyncEngine {
   /// silent until changes or membership updates need to be sent.
   ///
   /// [onMergeSuccess] receives an [OfflineSyncMergeEvent] for each space a
-  /// batch changed, after this node commits a received batch and after the peer
-  /// acknowledges a sent one. The session waits for it before going on. If it
-  /// throws, the session ends with that error, and the batch stays committed.
+  /// batch changed: an [OfflineSyncReceivedMerge] after this node commits a
+  /// received batch, and an [OfflineSyncSentMerge] after the peer acknowledges
+  /// a sent one. The session waits for it before going on. If it throws, the
+  /// session ends with that error, and the batch stays committed.
   Stream<OfflineSyncStreamEvent> sync(
     DatabaseSession session, {
     required UuidValue userId,
@@ -221,13 +222,13 @@ class OfflineSyncEngine {
     OfflineSyncSpaceState spaces,
     OfflineSyncPeer peer,
     UuidValue spaceId, {
-    Hlc? receivedHlc,
-    Hlc? sentHlc,
+    required bool received,
+    required Hlc? batchHlc,
     Set<String> affectedTables = const {},
   }) async {
-    if (receivedHlc != null) spaces.recordReportedHlc(spaceId, receivedHlc);
+    if (received && batchHlc != null) spaces.recordReportedHlc(spaceId, batchHlc);
     final syncedHlc = spaces.reportedHlcOf(spaceId);
-    if (syncedHlc == null || (receivedHlc == null && sentHlc == null)) {
+    if (syncedHlc == null || batchHlc == null) {
       OfflineSyncDiagnostics.event('sync.mergeReportSkipped', {
         'reason': 'noCommittedFact',
         'spaceId': spaceId.toString(),
@@ -237,15 +238,22 @@ class OfflineSyncEngine {
     if (onMergeSuccess == null) return;
     OfflineSyncDiagnostics.event('sync.mergeReportStart');
     await onMergeSuccess(
-      OfflineSyncMergeEvent(
-        syncingUserId: spaces.userId,
-        spaceUuid: spaceId,
-        peerNodeId: peer.peerUuid,
-        syncedHlc: syncedHlc,
-        receivedHlc: receivedHlc,
-        sentHlc: sentHlc,
-        affectedTables: affectedTables,
-      ),
+      received
+          ? OfflineSyncReceivedMerge(
+              syncingUserId: spaces.userId,
+              spaceUuid: spaceId,
+              peerNodeId: peer.peerUuid,
+              syncedHlc: syncedHlc,
+              batchHlc: batchHlc,
+              affectedTables: affectedTables,
+            )
+          : OfflineSyncSentMerge(
+              syncingUserId: spaces.userId,
+              spaceUuid: spaceId,
+              peerNodeId: peer.peerUuid,
+              syncedHlc: syncedHlc,
+              batchHlc: batchHlc,
+            ),
     );
     OfflineSyncDiagnostics.event('sync.mergeReportEnd');
   }

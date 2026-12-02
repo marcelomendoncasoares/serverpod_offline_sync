@@ -248,10 +248,10 @@ sync session for changes to take effect.
 ### Reacting to synced changes
 
 Both sync calls take an `onMergeSuccess` callback. It receives an
-`OfflineSyncMergeEvent` for each space after each committed batch: `receivedHlc`
-when this side committed changes from the peer, or `sentHlc` when the peer
-acknowledged committing changes from this side. `affectedTables` lists the
-domain tables the merge may have changed.
+`OfflineSyncMergeEvent` for each space after each committed batch: an
+`OfflineSyncReceivedMerge` when this side committed changes from the peer, or an
+`OfflineSyncSentMerge` when the peer acknowledged committing changes from this
+side. `affectedTables` lists the domain tables the merge may have changed.
 
 ```dart
 await client.offlineSync.syncOnce(
@@ -271,7 +271,7 @@ final pod = Serverpod(args, Protocol(), Endpoints());
 
 pod.configureOfflineSync(
   onMergeSuccess: (session, event) async {
-    if (event.receivedHlc == null) return;
+    if (event is! OfflineSyncReceivedMerge) return;
     await notifyViewers(session, event.spaceUuid, uploadedBy: event.syncingUserId);
   },
 );
