@@ -100,7 +100,7 @@ class OfflineSyncDatabase implements Database {
   final Database _delegate;
 
   /// Receives the calls Offline Sync passes through without tracking.
-  final Database _passThrough;
+  final WatchAwareDatabase _passThrough;
   final OfflineSyncDatabaseContext _context;
   final List<Table> _syncTables;
   final int _syncBatchSize;

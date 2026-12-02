@@ -41,7 +41,7 @@ report cancellation; it does not publish a watch event or expose rolled-back row
 Internal transactional writes record their affected tables after the awaited SQL
 succeeds, before the owning callback returns and its effects are sealed. Calls
 that Offline Sync passes through without tracking go through
-`WatchAwareDatabase`, a `Database` wrapping the delegate. It marks direct
+`WatchAwareDatabase`, which forwards them to the delegate. It marks direct
 metadata writes before calling the delegate because those calls may autocommit
 and notify before their Futures complete. A standalone call registers
 a sealed, uncertain operation before invoking the delegate and publishes its

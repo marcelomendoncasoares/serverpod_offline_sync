@@ -4,16 +4,16 @@ import 'package:serverpod_database/serverpod_database.dart';
 import '../generated/data/row.dart';
 import 'recorder.dart';
 
-/// Forwards the calls Offline Sync passes through without tracking, and keeps
-/// watches correct when those calls write Offline Sync metadata.
+/// Forwards the writes Offline Sync passes through without tracking, and keeps
+/// watches correct when those writes change Offline Sync metadata.
 ///
 /// Offline Sync records the tables its own writes change, so watches can skip
 /// metadata events that leave their results unchanged. Writes through this
-/// database are not recorded: a write to `CrdtDataRow` marks its transaction
-/// as uncertain, which makes every watch query again.
+/// class are not recorded: a write to `CrdtDataRow` marks its transaction as
+/// uncertain, which makes every watch query again.
 /// Offline Sync's own metadata writes use the wrapped database directly.
 @internal
-class WatchAwareDatabase implements Database {
+class WatchAwareDatabase {
   /// Shares the watch bookkeeping of every wrapper over [_delegate].
   WatchAwareDatabase(this._delegate, this._context) {
     _context.bindWatchEffects(_delegate);
@@ -22,89 +22,7 @@ class WatchAwareDatabase implements Database {
   final Database _delegate;
   final OfflineSyncDatabaseContext _context;
 
-  @override
-  DatabaseAnalyzer get analyzer => _delegate.analyzer;
-
-  @override
-  DatabaseDialect get dialect => _delegate.dialect;
-
-  @override
-  DatabaseSerializationManager get serializationManager =>
-      _delegate.serializationManager;
-
-  @override
-  Future<List<T>> find<T extends TableRow>({
-    Expression? where,
-    int? limit,
-    int? offset,
-    Column? orderBy,
-    List<Column>? orderByList,
-    Transaction? transaction,
-    Include? include,
-    LockMode? lockMode,
-    LockBehavior? lockBehavior,
-  }) => _delegate.find<T>(
-    where: where,
-    limit: limit,
-    offset: offset,
-    orderBy: orderBy,
-    orderByList: orderByList,
-    transaction: transaction,
-    include: include,
-    lockMode: lockMode,
-    lockBehavior: lockBehavior,
-  );
-
-  @override
-  Future<T?> findFirstRow<T extends TableRow>({
-    Expression? where,
-    int? offset,
-    Column? orderBy,
-    List<Column>? orderByList,
-    Transaction? transaction,
-    Include? include,
-    LockMode? lockMode,
-    LockBehavior? lockBehavior,
-  }) => _delegate.findFirstRow<T>(
-    where: where,
-    offset: offset,
-    orderBy: orderBy,
-    orderByList: orderByList,
-    transaction: transaction,
-    include: include,
-    lockMode: lockMode,
-    lockBehavior: lockBehavior,
-  );
-
-  @override
-  Future<T?> findById<T extends TableRow>(
-    Object id, {
-    Transaction? transaction,
-    Include? include,
-    LockMode? lockMode,
-    LockBehavior? lockBehavior,
-  }) => _delegate.findById<T>(
-    id,
-    transaction: transaction,
-    include: include,
-    lockMode: lockMode,
-    lockBehavior: lockBehavior,
-  );
-
-  @override
-  Future<void> lockRows<T extends TableRow>({
-    required Expression where,
-    required LockMode lockMode,
-    required Transaction transaction,
-    LockBehavior lockBehavior = LockBehavior.wait,
-  }) => _delegate.lockRows<T>(
-    where: where,
-    lockMode: lockMode,
-    transaction: transaction,
-    lockBehavior: lockBehavior,
-  );
-
-  @override
+  /// Forwards [Database.insert].
   Future<List<T>> insert<T extends TableRow>(
     List<T> rows, {
     Transaction? transaction,
@@ -121,17 +39,7 @@ class WatchAwareDatabase implements Database {
     ),
   );
 
-  @override
-  Future<T> insertRow<T extends TableRow>(
-    T row, {
-    Transaction? transaction,
-  }) => _write(
-    row.table,
-    transaction,
-    () => _delegate.insertRow<T>(row, transaction: transaction),
-  );
-
-  @override
+  /// Forwards [Database.upsert].
   Future<List<T>> upsert<T extends TableRow>(
     List<T> rows, {
     required List<Column> conflictColumns,
@@ -152,26 +60,7 @@ class WatchAwareDatabase implements Database {
     ),
   );
 
-  @override
-  Future<T?> upsertRow<T extends TableRow>(
-    T row, {
-    required List<Column> conflictColumns,
-    List<Column>? updateColumns,
-    Expression? updateWhere,
-    Transaction? transaction,
-  }) => _write(
-    row.table,
-    transaction,
-    () => _delegate.upsertRow<T>(
-      row,
-      conflictColumns: conflictColumns,
-      updateColumns: updateColumns,
-      updateWhere: updateWhere,
-      transaction: transaction,
-    ),
-  );
-
-  @override
+  /// Forwards [Database.update].
   Future<List<T>> update<T extends TableRow>(
     List<T> rows, {
     List<Column>? columns,
@@ -188,7 +77,7 @@ class WatchAwareDatabase implements Database {
     ),
   );
 
-  @override
+  /// Forwards [Database.updateRow].
   Future<T> updateRow<T extends TableRow>(
     T row, {
     List<Column>? columns,
@@ -199,22 +88,7 @@ class WatchAwareDatabase implements Database {
     () => _delegate.updateRow<T>(row, columns: columns, transaction: transaction),
   );
 
-  @override
-  Future<T?> updateById<T extends TableRow>(
-    Object id, {
-    required List<ColumnValue> columnValues,
-    Transaction? transaction,
-  }) => _write(
-    serializationManager.getTableForType(T),
-    transaction,
-    () => _delegate.updateById<T>(
-      id,
-      columnValues: columnValues,
-      transaction: transaction,
-    ),
-  );
-
-  @override
+  /// Forwards [Database.updateWhere].
   Future<List<T>> updateWhere<T extends TableRow>({
     required List<ColumnValue> columnValues,
     required Expression where,
@@ -225,7 +99,7 @@ class WatchAwareDatabase implements Database {
     Transaction? transaction,
     bool noReturn = false,
   }) => _write(
-    serializationManager.getTableForType(T),
+    _delegate.serializationManager.getTableForType(T),
     transaction,
     () => _delegate.updateWhere<T>(
       columnValues: columnValues,
@@ -239,36 +113,7 @@ class WatchAwareDatabase implements Database {
     ),
   );
 
-  @override
-  Future<List<T>> delete<T extends TableRow>(
-    List<T> rows, {
-    Column? orderBy,
-    List<Column>? orderByList,
-    Transaction? transaction,
-    bool noReturn = false,
-  }) => _write(
-    rows.firstOrNull?.table,
-    transaction,
-    () => _delegate.delete<T>(
-      rows,
-      orderBy: orderBy,
-      orderByList: orderByList,
-      transaction: transaction,
-      noReturn: noReturn,
-    ),
-  );
-
-  @override
-  Future<T> deleteRow<T extends TableRow>(
-    T row, {
-    Transaction? transaction,
-  }) => _write(
-    row.table,
-    transaction,
-    () => _delegate.deleteRow<T>(row, transaction: transaction),
-  );
-
-  @override
+  /// Forwards [Database.deleteWhere].
   Future<List<T>> deleteWhere<T extends TableRow>({
     required Expression where,
     Column? orderBy,
@@ -276,7 +121,7 @@ class WatchAwareDatabase implements Database {
     Transaction? transaction,
     bool noReturn = false,
   }) => _write(
-    serializationManager.getTableForType(T),
+    _delegate.serializationManager.getTableForType(T),
     transaction,
     () => _delegate.deleteWhere<T>(
       where: where,
@@ -287,41 +132,7 @@ class WatchAwareDatabase implements Database {
     ),
   );
 
-  @override
-  Future<int> count<T extends TableRow>({
-    Expression? where,
-    int? limit,
-    bool useCache = true,
-    Transaction? transaction,
-  }) => _delegate.count<T>(
-    where: where,
-    limit: limit,
-    useCache: useCache,
-    transaction: transaction,
-  );
-
-  @override
-  Stream<List<T>> watch<T extends TableRow>({
-    Expression? where,
-    int? limit,
-    int? offset,
-    Column? orderBy,
-    List<Column>? orderByList,
-    Include? include,
-    Duration? throttle = const Duration(milliseconds: 30),
-    Iterable<Table>? alsoTriggerOnTables,
-  }) => _delegate.watch<T>(
-    where: where,
-    limit: limit,
-    offset: offset,
-    orderBy: orderBy,
-    orderByList: orderByList,
-    include: include,
-    throttle: throttle,
-    alsoTriggerOnTables: alsoTriggerOnTables,
-  );
-
-  @override
+  /// Forwards [Database.unsafeQuery].
   Future<DatabaseResult> unsafeQuery(
     String query, {
     int? timeoutInSeconds,
@@ -338,7 +149,7 @@ class WatchAwareDatabase implements Database {
     ),
   );
 
-  @override
+  /// Forwards [Database.unsafeExecute].
   Future<int> unsafeExecute(
     String query, {
     int? timeoutInSeconds,
@@ -355,7 +166,7 @@ class WatchAwareDatabase implements Database {
     ),
   );
 
-  @override
+  /// Forwards [Database.unsafeSimpleQuery].
   Future<DatabaseResult> unsafeSimpleQuery(
     String query, {
     int? timeoutInSeconds,
@@ -370,7 +181,7 @@ class WatchAwareDatabase implements Database {
     ),
   );
 
-  @override
+  /// Forwards [Database.unsafeSimpleExecute].
   Future<int> unsafeSimpleExecute(
     String query, {
     int? timeoutInSeconds,
@@ -384,30 +195,6 @@ class WatchAwareDatabase implements Database {
       transaction: transaction,
     ),
   );
-
-  @override
-  Stream<DatabaseResult> unsafeWatch(
-    String query, {
-    QueryParameters? parameters,
-    Duration? throttle = const Duration(milliseconds: 30),
-    Iterable<String>? triggerOnTables,
-  }) => _delegate.unsafeWatch(
-    query,
-    parameters: parameters,
-    throttle: throttle,
-    triggerOnTables: triggerOnTables,
-  );
-
-  /// Offline Sync starts its transactions through
-  /// [OfflineSyncDatabaseContext.runTransaction], which tracks their effects.
-  @override
-  Future<R> transaction<R>(
-    TransactionFunction<R> transactionFunction, {
-    TransactionSettings? settings,
-  }) => _delegate.transaction(transactionFunction, settings: settings);
-
-  @override
-  Future<bool> testConnection() => _delegate.testConnection();
 
   /// Bounds uncertainty for direct metadata writes to their operation lifetime.
   /// Other typed writes already have unfiltered native notification paths.
