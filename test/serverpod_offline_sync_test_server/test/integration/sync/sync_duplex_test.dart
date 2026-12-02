@@ -190,7 +190,7 @@ void main() {
         },
         () => _Peer.open(
           node: node,
-          onMergeSuccess: (_, _, _) async {
+          onMergeSuccess: (_) async {
             entered.complete();
             await release.future;
             callbackRows = (await Unique.db.find(
@@ -253,8 +253,9 @@ void main() {
         peer = await _Peer.open(
           node: node,
           mode: OfflineSyncPeerMode.follower,
-          onMergeSuccess: (spaceId, hlc, _) async {
-            reports.add((spaceId, hlc));
+          onMergeSuccess: (event) async {
+            final spaceId = event.spaceUuid;
+            reports.add((spaceId, event.syncedHlc));
             callbackRows.add(await Unique.db.findById(node.raw, downloaded.uuidRowId));
             final cursor = await node.sync.createSyncSinceRevision(
               node.raw,
@@ -588,7 +589,7 @@ void main() {
         () => _Peer.open(
           once: true,
           node: node,
-          onMergeSuccess: (_, _, _) async {
+          onMergeSuccess: (_) async {
             if (mergeEntered.isCompleted) return;
             mergeEntered.complete();
             await releaseMerge.future;
@@ -1093,7 +1094,9 @@ void main() {
 
     setUpAll(() async {
       reports = [];
-      peer = await _Peer.open(onMergeSuccess: (_, hlc, _) => reports.add(hlc));
+      peer = await _Peer.open(
+        onMergeSuccess: (event) => reports.add(event.syncedHlc),
+      );
       older = _insert('late older');
       newer = _insert('already committed').copyWith(
         uuidNodeId: older.uuidNodeId,
@@ -1139,7 +1142,7 @@ void main() {
         final entered = Completer<void>();
         release = Completer<void>();
         peer = await _Peer.open(
-          onMergeSuccess: (_, _, _) async {
+          onMergeSuccess: (_) async {
             entered.complete();
             await release.future;
           },

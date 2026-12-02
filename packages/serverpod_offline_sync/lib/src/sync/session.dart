@@ -301,7 +301,13 @@ class _SyncSession {
         lastCapture = clock.now();
         OfflineSyncDiagnostics.event('sync.batchCommitted', {'batchId': event.batchId});
         for (final id in batch.sentSpaces) {
-          await engine._reportMerge(onMergeSuccess, spaces, id, null, const {});
+          await engine._reportMerge(
+            onMergeSuccess,
+            spaces,
+            peer,
+            id,
+            sentHlc: batch.reportedHlcs[id],
+          );
         }
         if (batch.finalForOnce) {
           if (spaces.isAuthoritative) {
@@ -366,9 +372,10 @@ class _SyncSession {
           await engine._reportMerge(
             onMergeSuccess,
             spaces,
+            peer,
             entry.key,
-            outcome.syncedHlc,
-            outcome.affectedTables,
+            receivedHlc: outcome.syncedHlc,
+            affectedTables: outcome.affectedTables,
           );
         }
       }

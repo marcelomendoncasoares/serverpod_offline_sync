@@ -15,9 +15,10 @@ typedef SyncRound = ({
 /// streams, recording the merge changes each side sent.
 ///
 /// [splice] is sent as an extra [OfflineSyncMergeChunk] before the follower's
-/// first [OfflineSyncEndOfBatch]. `serverError` is the error that ended the
-/// server session, or null. A follower error is rethrown if the server did not
-/// reject the session, so a broken follower cannot look like an empty round.
+/// first [OfflineSyncEndOfBatch], and [onMergeSuccess] is passed to the server
+/// session. `serverError` is the error that ended the server session, or null.
+/// A follower error is rethrown if the server did not reject the session, so a
+/// broken follower cannot look like an empty round.
 Future<SyncRound> syncOnceOverStreams({
   required OfflineSyncSession serverSync,
   required Stream<OfflineSyncStreamEvent> Function(
@@ -26,6 +27,7 @@ Future<SyncRound> syncOnceOverStreams({
   follower,
   required UuidValue userUuid,
   List<CrdtMergeChange> splice = const [],
+  OfflineSyncOnMergeSuccess? onMergeSuccess,
   Duration timeout = const Duration(seconds: 10),
 }) async {
   final clientToServer = StreamController<OfflineSyncStreamEvent>();
@@ -85,6 +87,7 @@ Future<SyncRound> syncOnceOverStreams({
         inbound: clientToServer.stream,
         once: true,
         mode: OfflineSyncPeerMode.authoritative,
+        onMergeSuccess: onMergeSuccess,
       )
       .listen(
         (event) {

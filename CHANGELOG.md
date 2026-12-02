@@ -1,5 +1,11 @@
 ## Unreleased
 
+- feat: BREAKING. Passes one `OfflineSyncMergeEvent` per space and batch to the
+  `onMergeSuccess` callback instead of positional arguments. Its type tells
+  whether this side received the changes or the peer committed the ones it sent.
+- feat: Adds `pod.configureOfflineSync(onMergeSuccess: (session, event) { ... })`
+  to react to every sync session on the server, including those opened through
+  the module endpoint. A failing callback is logged without failing the sync.
 - fix: Keeps `includeHiddenRows` queries and watches inside the user's spaces.
   They returned the rows of every space in the database: other users' rows in a
   server `transactionForUser`, and the rows of spaces the user lost access to on

@@ -1848,7 +1848,7 @@ void main() {
         changes = await _syncOnce(
           peer,
           session,
-          onMergeSuccess: (_, _, tables) => affected.add(tables),
+          onMergeSuccess: (event) => affected.add(event.affectedTables),
         );
         await _waitFor(() => events.any((rows) => rows.isNotEmpty));
       });

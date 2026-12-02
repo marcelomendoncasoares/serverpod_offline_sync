@@ -10,14 +10,33 @@ import 'message_central_commit_hints.dart';
 import 'offline_sync_spaces.dart';
 import 'postgres_commit_hints.dart' show PostgresSyncCommitHints;
 
+/// Called on the server with each [OfflineSyncMergeEvent] of a sync session,
+/// whichever client runs it.
+///
+/// [session] is the session that runs the sync, and it stays open only while
+/// the callback runs. Work queued for later opens its own session and keeps the
+/// identifiers it needs from the event.
+typedef OfflineSyncServerOnMergeSuccess =
+    FutureOr<void> Function(Session session, OfflineSyncMergeEvent event);
+
 /// The CRDT sync configured per [Serverpod] instance.
 ///
 /// Keyed by the [Serverpod] instance so each pod owns its own [OfflineSyncEngine] (and
 /// the [OfflineSyncDatabaseContext] it carries) instead of sharing a single
 /// process-wide singleton.
 final _offlineSyncByServerpod = Expando<OfflineSyncEngine>('offlineSync');
+final _configurationByServerpod = Expando<_OfflineSyncConfiguration>(
+  'offlineSyncConfiguration',
+);
 final _commitHintsByServerpod = Expando<_CommitHintBinding>('offlineSyncHints');
 final _hintShutdownRegistered = Expando<bool>('offlineSyncHintShutdown');
+
+/// What the application configured with
+/// [OfflineSyncInitialize.configureOfflineSync]. Kept apart from the engine so
+/// it survives generated initialization in either order.
+class _OfflineSyncConfiguration {
+  OfflineSyncServerOnMergeSuccess? onMergeSuccess;
+}
 
 class _CommitHintBinding {
   _CommitHintBinding(this.transport, OfflineSyncDatabaseContext context)
@@ -131,6 +150,42 @@ extension OfflineSyncInitialize on Serverpod {
       databaseContext: context,
     );
   }
+
+  /// Configures how the offline sync of this [Serverpod] reacts to sync
+  /// sessions.
+  ///
+  /// The generated `Serverpod` class already calls [initializeOfflineSync], so
+  /// call this from the application's startup code:
+  ///
+  /// ```dart
+  /// final pod = Serverpod(args, Protocol(), Endpoints());
+  ///
+  /// pod.configureOfflineSync(
+  ///   onMergeSuccess: (session, event) async {
+  ///     if (event.receivedHlc == null) return;
+  ///     await notifyViewers(session, event.spaceUuid);
+  ///   },
+  /// );
+  ///
+  /// await pod.start();
+  /// ```
+  ///
+  /// [onMergeSuccess] receives each [OfflineSyncMergeEvent] of every sync
+  /// session on this pod, including sessions already running. It runs in
+  /// addition to the callback passed to [OfflineSyncSession.sync], not instead
+  /// of it. If it throws, the error is logged, and neither the sync session nor
+  /// the other callback is affected. The session waits for it before going on,
+  /// so keep it short and queue longer work. Delivery is best effort: a lost
+  /// connection or a restart can skip events, and a replayed batch can report
+  /// one again.
+  ///
+  /// Arguments left `null` keep their current configuration. Calling this
+  /// before or after [initializeOfflineSync] has the same effect.
+  void configureOfflineSync({OfflineSyncServerOnMergeSuccess? onMergeSuccess}) {
+    final configuration = _configurationByServerpod[this] ??=
+        _OfflineSyncConfiguration();
+    if (onMergeSuccess != null) configuration.onMergeSuccess = onMergeSuccess;
+  }
 }
 
 /// Session-bound CRDT services configured for a [Serverpod] instance.
@@ -148,6 +203,11 @@ class OfflineSyncSession {
   OfflineSyncSpaces get spaces => OfflineSyncSpaces(_session);
 
   /// Runs a CRDT sync session with this [OfflineSyncSession]'s [Session] bound.
+  ///
+  /// Each [OfflineSyncMergeEvent] goes to the callback configured with
+  /// [OfflineSyncInitialize.configureOfflineSync] and then to [onMergeSuccess].
+  /// If either throws, the error is logged on the session, and neither the
+  /// sync session nor the other callback is affected.
   Stream<OfflineSyncStreamEvent> sync({
     required UuidValue userId,
     required Stream<OfflineSyncStreamEvent> inbound,
@@ -155,14 +215,42 @@ class OfflineSyncSession {
     bool once = false,
     OfflineSyncOnMergeSuccess? onMergeSuccess,
   }) {
+    final serverpod = _session.server.serverpod;
     return _sync.sync(
       _session,
       userId: userId,
       inbound: inbound,
       once: once,
       mode: mode,
-      onMergeSuccess: onMergeSuccess,
+      onMergeSuccess: (event) async {
+        // Read for each event, so configuring a running pod reaches every session.
+        final configured = _configurationByServerpod[serverpod]?.onMergeSuccess;
+        if (configured != null) {
+          await _report('configured', () => configured(_session, event), event);
+        }
+        if (onMergeSuccess != null) {
+          await _report('session', () => onMergeSuccess(event), event);
+        }
+      },
     );
+  }
+
+  Future<void> _report(
+    String callback,
+    FutureOr<void> Function() report,
+    OfflineSyncMergeEvent event,
+  ) async {
+    try {
+      await report();
+    } on Object catch (error, stackTrace) {
+      _session.log(
+        'The $callback onMergeSuccess callback failed for $event. The changes '
+        'stay committed and the sync session continues.',
+        level: LogLevel.error,
+        exception: error,
+        stackTrace: stackTrace,
+      );
+    }
   }
 }
 
