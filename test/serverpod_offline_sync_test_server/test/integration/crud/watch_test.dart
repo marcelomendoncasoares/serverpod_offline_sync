@@ -1775,7 +1775,8 @@ void main() {
         await _settle();
         pausedEvents = List.of(events);
         subscription.resume();
-        await _waitFor(() => events.length == 2);
+        // Resuming may emit the same result twice, so wait for any emission.
+        await _waitFor(() => events.length > 1);
       });
 
       test('then nothing is emitted while paused.', () {
