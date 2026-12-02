@@ -1,5 +1,10 @@
 ## 0.0.13
 
+> [!IMPORTANT]
+> This version is not compatible with earlier ones. Upgrade the server and all
+> clients together, and start from empty client and server databases: data
+> written by earlier versions doesn't sync after the upgrade.
+
 - feat: BREAKING. Sends sync batches both ways over one stream, and each side
   acknowledges a batch after committing it.
 - fix: BREAKING. Keeps progress as per-space revisions instead of HLCs, so synced
