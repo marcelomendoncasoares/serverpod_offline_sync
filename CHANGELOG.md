@@ -1,39 +1,33 @@
 ## 0.0.13
 
-- feat: BREAKING. Sync sends batches both ways over one stream, and each side
-  acknowledges a batch after committing it. Progress is kept as per-space
-  revisions instead of HLCs, so synced rows are no longer re-uploaded and older
-  changes relayed late are no longer skipped. `recordSyncCheckpoint` is removed.
-  Clients and servers must update together, and existing databases can't be
-  upgraded: start from empty client and server databases.
-- feat: BREAKING. `onMergeSuccess` receives the domain tables a merge may have
-  changed as its third argument. `mergeChanges` and `mergeInboundBatch` also
-  return them.
-- feat: Commits wake sync streams on other server processes through Serverpod's
-  message central when Redis is enabled. Pass `OfflineSyncCommitHints.none` as
-  `commitHints` to `initializeOfflineSync` to turn this off, or
-  `PostgresSyncCommitHints` to use PostgreSQL instead of Redis, which made
-  delivery across two Cloud pods 2.3× faster.
-- feat: Adds opt-in sync timing events in
-  `package:serverpod_offline_sync/diagnostics.dart`.
-- fix: SQLite `watch` streams no longer re-run when a write changes only sync
-  metadata.
-- fix: A cancelled sync rolls back its unfinished merge and drops queued ones.
-- fix: Rebuilds stored projections once per database instead of once per
-  session.
-- docs: `onDelete=Restrict` works on synced tables, where `serverpod generate`
-  emits it as `NO ACTION`.
-- perf: On Serverpod Cloud, writes reach other devices 3–4× faster (4–5× at
-  p95), and sync keeps up with loads it fell behind on. Streams wake on commit
-  instead of polling and send while they receive, and merges queue in memory
-  instead of on database locks.
-- perf: Syncing 50-row updates on Serverpod Cloud is 2.9× faster, with batched
-  outbound reads and PostgreSQL edits. Merge progress is saved in one
-  PostgreSQL statement.
+- feat: BREAKING. Sends sync batches both ways over one stream, and each side
+  acknowledges a batch after committing it.
+- fix: BREAKING. Keeps progress as per-space revisions instead of HLCs, so synced
+  rows are no longer re-uploaded and older changes relayed late no longer skipped.
+- feat: BREAKING. Informs the changed domain tables as a third argument on the
+  `onMergeSuccess` callback.
+- feat: Wakes up sync streams on other processes on commit through Serverpod's
+  message central when Redis is enabled for 2.3x speedup in cross-node wake up.
+- feat: Adds opt-in sync timing events for benchmarking of the package. Import this
+  tooling through `package:serverpod_offline_sync/diagnostics.dart`.
+- fix: Stops re-running unrelated SQLite `watch` streams when write changes only
+  sync metadata.
+- fix: Rolls back unfinished merge and drops queued ones upon a sync cancel.
+- fix: Rebuilds stored projections once per database instead of once per session.
 - perf: Merges new rows about 2× faster, unique conflicts 2.4× and foreign-key
-  chains 3.8×, with up to 49× fewer queries (SQLite, 1,000 changes).
-- perf: Idle streams share one recovery scan per database instead of one each,
-  and senders release sent rows while they wait for the acknowledgement.
+  chains 3.8×, with up to 49× fewer queries.
+- perf: Replaces polling of changes to wake on commit to speed up delivery of
+  writes to other devices by 4x.
+- perf: Batches outbound reads and PostgreSQL edits to speed up multi-row
+  updates on the server by 2.9x.
+- perf: Reduces the lock of database connections when waiting for merges by
+  queueing merge requests in-memory first. Database locks still act as fallback.
+- perf: Shares idle streams recovery scan per database instead of one per sync
+  stream.
+- perf: Reduce the memory consumption during a continuous sync by releasing
+  rows that were sent to the other peer.
+- docs: Clarify that `onDelete=Restrict` is supported and will be generated as
+  `NO ACTION` on synced tables.
 - chore: Requires Serverpod `^4.1.2`.
 
 ## 0.0.12
