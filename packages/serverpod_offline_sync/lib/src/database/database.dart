@@ -27,6 +27,7 @@ import 'session.dart';
 import 'tombstone.dart';
 import 'watch_aware_database.dart';
 
+part 'analyzer.dart';
 part 'space.dart';
 part 'space_transaction.dart';
 part 'watch.dart';
@@ -299,8 +300,13 @@ class OfflineSyncDatabase implements Database {
     );
   }
 
+  /// The delegate's analyzer, whose [DatabaseAnalyzer.database] is this
+  /// database, so that it can be found behind a proxy.
   @override
-  DatabaseAnalyzer get analyzer => _delegate.analyzer;
+  late final DatabaseAnalyzer analyzer = _OfflineSyncDatabaseAnalyzer(
+    this,
+    _delegate.analyzer,
+  );
 
   @override
   DatabaseDialect get dialect => _delegate.dialect;

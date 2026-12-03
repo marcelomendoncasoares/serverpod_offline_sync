@@ -10,7 +10,10 @@ export 'src/database/exceptions.dart';
 export 'src/database/recorder.dart' hide OfflineSyncRecoverySubscription;
 export 'src/database/schema.dart';
 export 'src/database/session.dart'
-    show OfflineSyncDatabaseAccess, OfflineSyncDatabaseSession;
+    show
+        OfflineSyncDatabaseAccess,
+        OfflineSyncDatabaseSession,
+        OfflineSyncDatabaseTransactions;
 export 'src/database/tombstone.dart' show IncludeTombstonedRows;
 export 'src/generated/protocol.dart';
 export 'src/hlc/exceptions.dart';
