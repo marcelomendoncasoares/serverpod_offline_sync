@@ -3,6 +3,7 @@ export 'src/crdt/merge.dart';
 export 'src/database/database.dart'
     hide
         clockNodeForTransaction,
+        offlineSyncDatabaseByDelegate,
         sourcePeerForTransaction,
         spaceForTransaction,
         userForTransaction;

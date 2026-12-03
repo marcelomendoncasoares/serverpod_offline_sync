@@ -178,11 +178,11 @@ extension OfflineSyncDatabaseTransactions on Database {
 }
 
 /// The [OfflineSyncDatabase] that [database] is, or that a proxy in front of it
-/// forwards the analyzer of.
+/// hides but forwards the analyzer of.
 OfflineSyncDatabase _offlineSyncDatabaseBehind(Database database) {
   if (database is OfflineSyncDatabase) return database;
-  final analyzed = database.analyzer.database;
-  if (analyzed is OfflineSyncDatabase) return analyzed;
+  final behindProxy = offlineSyncDatabaseByDelegate[database.analyzer.database];
+  if (behindProxy != null) return behindProxy;
   throw StateError(
     'This database is not an OfflineSyncDatabase. On a client, open it with '
     'createSyncSession or OfflineSyncDatabaseSession.wraps(...). On a server, '
