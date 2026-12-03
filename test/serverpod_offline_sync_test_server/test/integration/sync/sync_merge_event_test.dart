@@ -1,12 +1,17 @@
 import 'dart:async';
 
 import 'package:serverpod/serverpod.dart';
+// The session log writers are not exported; the failure tests read the logs.
+// ignore: implementation_imports
+import 'package:serverpod/src/server/log_manager/session_log.dart';
+import 'package:serverpod_offline_sync/diagnostics.dart';
 import 'package:serverpod_offline_sync_client/serverpod_offline_sync_client.dart';
 import 'package:serverpod_offline_sync_server/serverpod_offline_sync_server.dart';
 import 'package:serverpod_offline_sync_test_client/serverpod_offline_sync_test_client.dart'
     as client;
 import 'package:serverpod_offline_sync_test_server/src/generated/protocol.dart'
     as server;
+import 'package:serverpod_shared/log.dart' as shared;
 import 'package:test/test.dart';
 
 import '../test_tools/client_session.dart';
@@ -29,6 +34,7 @@ void main() {
   final clientSyncTables = [
     client.Address.t,
     client.Person.t,
+    client.RequiredCascadeChild.t,
     client.Types.t,
     client.Unique.t,
   ];
@@ -36,6 +42,7 @@ void main() {
   final serverSyncTables = [
     server.Address.t,
     server.Person.t,
+    server.RequiredCascadeChild.t,
     server.Types.t,
     server.Unique.t,
   ];
@@ -51,6 +58,8 @@ void main() {
   withServerpod(
     '[Offline sync merge events]',
     rollbackDatabase: RollbackDatabase.disabled,
+    // As in the generated Serverpod, so callbacks read the projected rows.
+    databaseInterceptor: offlineSyncDatabaseInterceptor,
     (sessionBuilder, _) {
       final rawServerSession = sessionBuilder.build();
       final pod = rawServerSession.serverpod
@@ -132,7 +141,14 @@ void main() {
           });
 
           test('then the event reports the person table as affected.', () {
-            expect(reports.single.event.affectedTables, {server.Person.t.tableName});
+            expect(
+              reports.single.event,
+              isA<OfflineSyncReceivedMerge>().having(
+                (event) => event.affectedTables,
+                'affectedTables',
+                {server.Person.t.tableName},
+              ),
+            );
           });
 
           test('then the callback can read the merged person.', () {
@@ -167,10 +183,6 @@ void main() {
 
           test('then the event reports sent changes only.', () {
             expect(reports.single.event, isA<OfflineSyncSentMerge>());
-          });
-
-          test('then the event reports no affected tables.', () {
-            expect(reports.single.event.affectedTables, isEmpty);
           });
         });
       });
@@ -477,6 +489,229 @@ void main() {
         });
       });
 
+      group('Given a person written on the client and a configured callback that '
+          'throws,', () {
+        late List<OfflineSyncMergeEvent> failed;
+        late _SessionLogCapture logs;
+
+        setUp(() async {
+          await client.Person.db.insertRow(
+            clientSession,
+            client.Person(name: 'client-person'),
+          );
+          failed = [];
+          logs = _SessionLogCapture();
+          sessionLogWriter.add(logs);
+          addTearDown(() => sessionLogWriter.remove(logs));
+          pod.configureOfflineSync(
+            onMergeSuccess: (_, event) {
+              failed.add(event);
+              throw StateError('configured callback failed');
+            },
+          );
+          addTearDown(() => pod.configureOfflineSync(onMergeSuccess: record));
+        });
+
+        test(
+          'when the client synchronizes once, '
+          'then the endpoint session logs the failure as an error.',
+          () async {
+            await testClient.offlineSync.syncOnce(clientSession);
+            // A streaming session writes its logs when it closes.
+            await _waitFor(() => logs.errors.isNotEmpty);
+
+            expect(logs.errors.map((entry) => (entry.message, entry.error)), [
+              (
+                'The configured onMergeSuccess callback failed for '
+                    '${failed.single}. The changes stay committed and the sync '
+                    'session continues.',
+                'Bad state: configured callback failed',
+              ),
+            ]);
+          },
+        );
+      });
+
+      group('Given a person synchronized to the server and a cascade child the '
+          'server then added to it,', () {
+        late client.Person person;
+        late List<({OfflineSyncMergeEvent event, List<String> children})> childReports;
+
+        setUp(() async {
+          person = await client.Person.db.insertRow(
+            clientSession,
+            client.Person(name: 'parent'),
+          );
+          await testClient.offlineSync.syncOnce(clientSession);
+          await serverSession.db.transactionForUser(
+            testCrdtUserId,
+            (tx) => server.RequiredCascadeChild.db.insertRow(
+              serverSession,
+              server.RequiredCascadeChild(name: 'server-child', parentId: person.id!),
+              transaction: tx,
+            ),
+          );
+          childReports = [];
+          pod.configureOfflineSync(
+            onMergeSuccess: (session, event) async {
+              final children = await server.RequiredCascadeChild.db.find(session);
+              childReports.add((
+                event: event,
+                children: [for (final child in children) child.name],
+              ));
+            },
+          );
+          addTearDown(() => pod.configureOfflineSync(onMergeSuccess: record));
+        });
+
+        group('when the client deletes the person and synchronizes once,', () {
+          setUp(() async {
+            await client.Person.db.deleteRow(clientSession, person);
+            await testClient.offlineSync.syncOnce(clientSession);
+          });
+
+          test(
+            'then the received event lists the cascade child table as affected.',
+            () {
+              final received = childReports
+                  .map((report) => report.event)
+                  .whereType<OfflineSyncReceivedMerge>()
+                  .single;
+
+              expect(
+                received.affectedTables,
+                contains(server.RequiredCascadeChild.t.tableName),
+              );
+            },
+          );
+
+          test('then the callback no longer sees the cascade child.', () {
+            final report = childReports.singleWhere(
+              (report) => report.event is OfflineSyncReceivedMerge,
+            );
+
+            expect(report.children, isEmpty);
+          });
+        });
+      });
+
+      group('Given a continuous client upload to a shared space held in transit,', () {
+        late UuidValue sharedSpaceId;
+        late List<OfflineSyncMergeEvent> clientEvents;
+        late StreamController<OfflineSyncStreamEvent> toServer;
+        late List<OfflineSyncStreamEvent> held;
+        late Completer<void> revoked;
+        late Completer<void> acknowledged;
+        late bool holding;
+
+        setUp(() async {
+          sharedSpaceId = await rawServerSession.offlineSync.spaces.create(
+            grants: {testCrdtUserId: OfflineSyncSpaceRole.readWrite},
+          );
+          clientEvents = [];
+          held = [];
+          holding = true;
+          revoked = Completer<void>();
+          acknowledged = Completer<void>();
+          final adopted = Completer<void>();
+          final captured = Completer<void>();
+          toServer = StreamController<OfflineSyncStreamEvent>();
+          final toClient = StreamController<OfflineSyncStreamEvent>();
+
+          final serverSubscription = rawServerSession.offlineSync
+              .sync(
+                userId: testCrdtUserId,
+                inbound: toServer.stream,
+                mode: OfflineSyncPeerMode.authoritative,
+              )
+              .listen((event) {
+                toClient.add(event);
+                if (event is OfflineSyncSpaceSet &&
+                    event.spaces.every((grant) => grant.uuidSpaceId != sharedSpaceId) &&
+                    !revoked.isCompleted) {
+                  revoked.complete();
+                }
+              });
+          // Only the client runs in this zone, so the acknowledgement it reports
+          // is the one for its held upload.
+          final clientSubscription = OfflineSyncDiagnostics.run(
+            (event) {
+              if (event['name'] == 'sync.batchCommitted' && !acknowledged.isCompleted) {
+                acknowledged.complete();
+              }
+            },
+            () => clientSession.offlineSyncDb
+                .sync(
+                  inbound: toClient.stream,
+                  mode: OfflineSyncPeerMode.follower,
+                  onMergeSuccess: clientEvents.add,
+                )
+                .listen((event) {
+                  if (holding &&
+                      (event is OfflineSyncMergeChunk ||
+                          event is OfflineSyncEndOfBatch)) {
+                    held.add(event);
+                    if (event is OfflineSyncEndOfBatch && !captured.isCompleted) {
+                      captured.complete();
+                    }
+                  } else {
+                    toServer.add(event);
+                  }
+                  if (event is OfflineSyncSinceRevision &&
+                      event.uuidSpaceId == sharedSpaceId &&
+                      !adopted.isCompleted) {
+                    adopted.complete();
+                  }
+                }),
+          );
+          addTearDown(() async {
+            await clientSubscription.cancel();
+            await serverSubscription.cancel();
+            unawaited(toClient.close());
+            unawaited(toServer.close());
+          });
+
+          await adopted.future.timeout(const Duration(seconds: 10));
+          await clientSession.db.transactionForUser(
+            testCrdtUserId,
+            (tx) => client.Person.db.insertRow(
+              clientSession,
+              client.Person(name: 'revoked-upload'),
+              transaction: tx,
+            ),
+            spaceId: sharedSpaceId,
+          );
+          await captured.future.timeout(const Duration(seconds: 10));
+        });
+
+        group('when the server revokes the grant before the upload arrives,', () {
+          setUp(() async {
+            await rawServerSession.offlineSync.spaces.revoke(
+              space: sharedSpaceId,
+              user: testCrdtUserId,
+            );
+            await revoked.future.timeout(const Duration(seconds: 10));
+            holding = false;
+            held.forEach(toServer.add);
+            await acknowledged.future.timeout(const Duration(seconds: 10));
+            // Lets the client deliver an event for the acknowledgement it handled.
+            await pumpEventQueue();
+          });
+
+          test('then the server stores no person.', () async {
+            expect(await server.Person.db.find(serverSession), isEmpty);
+          });
+
+          test('then the server reports no event.', () {
+            expect(reports, isEmpty);
+          });
+
+          test('then the client reports no sent event.', () {
+            expect(clientEvents.whereType<OfflineSyncSentMerge>(), isEmpty);
+          });
+        });
+      });
+
       group('Given a running continuous sync session,', () {
         late OfflineSyncSubscription subscription;
         late List<OfflineSyncMergeEvent> reconfigured;
@@ -552,11 +787,13 @@ void main() {
       final rawServerSession = sessionBuilder.build();
       final secondUserId = const Uuid().v7obj();
 
+      // Configured before initializing, unlike the pod above, so initializing
+      // must keep the callback.
       rawServerSession.serverpod
-        ..initializeOfflineSync(syncTables: serverSyncTables)
         ..configureOfflineSync(
           onMergeSuccess: (_, event) => sharedSpaceReports.add(event),
         )
+        ..initializeOfflineSync(syncTables: serverSyncTables)
         ..authenticationHandler = (session, token) async => AuthenticationInfo(
           token.split(' ').last,
           <Scope>{},
@@ -747,6 +984,24 @@ Future<void> _upsertSpaceMembership(
     conflictColumns: (t) => [t.spaceId, t.userUuid],
     updateColumns: (t) => [t.role],
   );
+}
+
+/// Keeps the error entries every session logs while it is attached.
+class _SessionLogCapture extends SessionLogWriter {
+  final errors = <SessionLogEntry>[];
+
+  @override
+  Future<void> open(SessionOpen event) async {}
+
+  @override
+  Future<void> record(SessionEntry entry) async {
+    if (entry is SessionLogEntry && entry.level == shared.LogLevel.error) {
+      errors.add(entry);
+    }
+  }
+
+  @override
+  Future<void> close(SessionClose event) async {}
 }
 
 class _TestClientAuthKeyProvider implements ClientAuthKeyProvider {

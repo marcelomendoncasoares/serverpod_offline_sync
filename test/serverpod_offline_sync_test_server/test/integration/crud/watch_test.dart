@@ -1848,7 +1848,11 @@ void main() {
         changes = await _syncOnce(
           peer,
           session,
-          onMergeSuccess: (event) => affected.add(event.affectedTables),
+          onMergeSuccess: (event) {
+            if (event case OfflineSyncReceivedMerge(:final affectedTables)) {
+              affected.add(affectedTables);
+            }
+          },
         );
         await _waitFor(() => events.any((rows) => rows.isNotEmpty));
       });

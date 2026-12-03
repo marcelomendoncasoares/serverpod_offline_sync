@@ -251,13 +251,17 @@ Both sync calls take an `onMergeSuccess` callback. It receives an
 `OfflineSyncMergeEvent` for each space after each committed batch: an
 `OfflineSyncReceivedMerge` when this side committed changes from the peer, or an
 `OfflineSyncSentMerge` when the peer acknowledged committing changes from this
-side. `affectedTables` lists the domain tables the merge may have changed.
+side. Events arrive one at a time, in the order the sync commits them. A
+received event's `affectedTables` lists the domain tables the merge may have
+changed.
 
 ```dart
 await client.offlineSync.syncOnce(
   session,
   onMergeSuccess: (event) {
-    if (event.affectedTables.contains(Person.t.tableName)) refreshPeople();
+    if (event case OfflineSyncReceivedMerge(:final affectedTables)) {
+      if (affectedTables.contains(Person.t.tableName)) refreshPeople();
+    }
   },
 );
 ```
@@ -267,7 +271,7 @@ code. It receives the session running the sync, so it can read the committed
 rows or post a message to other users:
 
 ```dart
-final pod = Serverpod(args, Protocol(), Endpoints());
+final pod = Serverpod(args);
 
 pod.configureOfflineSync(
   onMergeSuccess: (session, event) async {

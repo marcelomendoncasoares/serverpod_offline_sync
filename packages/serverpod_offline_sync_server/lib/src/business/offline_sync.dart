@@ -158,7 +158,7 @@ extension OfflineSyncInitialize on Serverpod {
   /// call this from the application's startup code:
   ///
   /// ```dart
-  /// final pod = Serverpod(args, Protocol(), Endpoints());
+  /// final pod = Serverpod(args);
   ///
   /// pod.configureOfflineSync(
   ///   onMergeSuccess: (session, event) async {

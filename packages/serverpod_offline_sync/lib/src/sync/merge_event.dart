@@ -39,7 +39,6 @@ sealed class OfflineSyncMergeEvent {
     required this.peerNodeId,
     required this.syncedHlc,
     required this.batchHlc,
-    this.affectedTables = const {},
   });
 
   /// User whose sync session is running.
@@ -65,19 +64,9 @@ sealed class OfflineSyncMergeEvent {
   /// Highest HLC of the batch for this space.
   final Hlc batchHlc;
 
-  /// Domain tables whose rows or visibility may have changed on this node.
-  ///
-  /// The set can include tables whose rows did not end up changing. It is empty
-  /// for sent changes and for received changes that only update sync metadata.
-  final Set<String> affectedTables;
-
-  String get _name;
-
-  @override
-  String toString() =>
-      '$_name(syncingUserId: $syncingUserId, spaceUuid: $spaceUuid, '
-      'peerNodeId: $peerNodeId, syncedHlc: $syncedHlc, batchHlc: $batchHlc, '
-      'affectedTables: $affectedTables)';
+  String get _fields =>
+      'syncingUserId: $syncingUserId, spaceUuid: $spaceUuid, '
+      'peerNodeId: $peerNodeId, syncedHlc: $syncedHlc, batchHlc: $batchHlc';
 }
 
 /// Changes this node received from the peer and committed for one space.
@@ -89,11 +78,18 @@ final class OfflineSyncReceivedMerge extends OfflineSyncMergeEvent {
     required super.peerNodeId,
     required super.syncedHlc,
     required super.batchHlc,
-    super.affectedTables,
+    this.affectedTables = const {},
   });
 
+  /// Domain tables whose rows or visibility may have changed on this node.
+  ///
+  /// The set can include tables whose rows did not end up changing. It is empty
+  /// when the batch only updates sync metadata.
+  final Set<String> affectedTables;
+
   @override
-  String get _name => 'OfflineSyncReceivedMerge';
+  String toString() =>
+      'OfflineSyncReceivedMerge($_fields, affectedTables: $affectedTables)';
 }
 
 /// Changes this node sent for one space, which the peer acknowledged
@@ -109,5 +105,5 @@ final class OfflineSyncSentMerge extends OfflineSyncMergeEvent {
   });
 
   @override
-  String get _name => 'OfflineSyncSentMerge';
+  String toString() => 'OfflineSyncSentMerge($_fields)';
 }

@@ -34,6 +34,7 @@ class _SyncSession {
   final settled = Completer<void>();
 
   Future<void> spaceWork = Future.value();
+  Future<void> reports = Future.value();
   Future<void>? sending;
   Future<void>? merging;
   Future<void>? handling;
@@ -215,6 +216,8 @@ class _SyncSession {
       if (once || incoming.isNotEmpty) {
         throw const OfflineSyncStreamClosedException(phase: 'committed sync boundary');
       }
+      // A callback still running for a committed batch can fail the session.
+      await merging;
       _finish();
     } on Object catch (error, stack) {
       if (!stopped) _fail(error, stack);
@@ -291,24 +294,22 @@ class _SyncSession {
         if (!peerReady || batch == null || batch.id != event.batchId) {
           _unexpected(event, 'the acknowledgement for the outstanding batch');
         }
+        // The peer commits only the spaces it still accepts and names the rest.
+        final skipped = {...?event.skippedSpaces};
         for (final checkpoint in batch.checkpoints) {
+          if (skipped.contains(checkpoint.uuidSpaceId)) continue;
           spaces.advanceCheckpoint(checkpoint.uuidSpaceId, checkpoint.revision);
         }
         for (final entry in batch.reportedHlcs.entries) {
+          if (skipped.contains(entry.key)) continue;
           spaces.recordReportedHlc(entry.key, entry.value);
         }
         inFlight = null;
         lastCapture = clock.now();
         OfflineSyncDiagnostics.event('sync.batchCommitted', {'batchId': event.batchId});
         for (final id in batch.sentSpaces) {
-          await engine._reportMerge(
-            onMergeSuccess,
-            spaces,
-            peer,
-            id,
-            received: false,
-            batchHlc: batch.reportedHlcs[id],
-          );
+          if (skipped.contains(id)) continue;
+          await _report(id, received: false, batchHlc: batch.reportedHlcs[id]);
         }
         if (batch.finalForOnce) {
           if (spaces.isAuthoritative) {
@@ -322,6 +323,7 @@ class _SyncSession {
       case OfflineSyncClose():
         if (once) _unexpected(event, 'a committed finite batch boundary');
         incoming.clear();
+        await merging;
         _finish();
     }
   }
@@ -340,6 +342,7 @@ class _SyncSession {
     OfflineSyncEndOfBatch boundary,
     List<CrdtMergeChange> changes,
   ) async {
+    final skipped = <UuidValue>[];
     await OfflineSyncDiagnostics.measure('sync.inboundBatch', () async {
       final groups = <UuidValue, List<CrdtMergeChange>>{};
       for (final change in changes) {
@@ -357,7 +360,10 @@ class _SyncSession {
       }
       for (final entry in revisions.entries) {
         cancellation.throwIfCancelled();
-        if (!spaces.accepts(entry.key)) continue;
+        if (!spaces.accepts(entry.key)) {
+          skipped.add(entry.key);
+          continue;
+        }
         final mergeSet = groups[entry.key] ?? const <CrdtMergeChange>[];
         final outcome = await engine.mergeInboundBatch(
           session,
@@ -370,10 +376,7 @@ class _SyncSession {
           requireWriteAccess: spaces.isAuthoritative,
         );
         if (mergeSet.isNotEmpty) {
-          await engine._reportMerge(
-            onMergeSuccess,
-            spaces,
-            peer,
+          await _report(
             entry.key,
             received: true,
             batchHlc: outcome.syncedHlc,
@@ -392,7 +395,12 @@ class _SyncSession {
         finalApplied = true;
       }
     }
-    _emit(OfflineSyncCommitted(batchId: boundary.batchId));
+    _emit(
+      OfflineSyncCommitted(
+        batchId: boundary.batchId,
+        skippedSpaces: skipped.isEmpty ? null : skipped,
+      ),
+    );
     // The follower has proof of the upload commit and has itself committed the
     // final download. Flush its acknowledgement and close its sending half;
     // another server confirmation cannot add durability to either boundary.
@@ -404,6 +412,55 @@ class _SyncSession {
       'changes': changes.length,
     });
     _wake();
+  }
+
+  /// Reports one committed batch for [spaceId] in one direction.
+  ///
+  /// The event is built at once, with the session's committed clock for the
+  /// space, and delivered after every event built before it. An observer then
+  /// sees each space's `syncedHlc` grow, even when the other direction commits
+  /// while it runs.
+  Future<void> _report(
+    UuidValue spaceId, {
+    required bool received,
+    required Hlc? batchHlc,
+    Set<String> affectedTables = const {},
+  }) {
+    if (received && batchHlc != null) spaces.recordReportedHlc(spaceId, batchHlc);
+    final syncedHlc = spaces.reportedHlcOf(spaceId);
+    if (syncedHlc == null || batchHlc == null) {
+      OfflineSyncDiagnostics.event('sync.mergeReportSkipped', {
+        'reason': 'noCommittedFact',
+        'spaceId': spaceId.toString(),
+      });
+      return Future.value();
+    }
+    final callback = onMergeSuccess;
+    if (callback == null) return Future.value();
+    final event = received
+        ? OfflineSyncReceivedMerge(
+            syncingUserId: userId,
+            spaceUuid: spaceId,
+            peerNodeId: peer.peerUuid,
+            syncedHlc: syncedHlc,
+            batchHlc: batchHlc,
+            affectedTables: affectedTables,
+          )
+        : OfflineSyncSentMerge(
+            syncingUserId: userId,
+            spaceUuid: spaceId,
+            peerNodeId: peer.peerUuid,
+            syncedHlc: syncedHlc,
+            batchHlc: batchHlc,
+          );
+    final delivery = reports.then((_) async {
+      OfflineSyncDiagnostics.event('sync.mergeReportStart');
+      await callback(event);
+      OfflineSyncDiagnostics.event('sync.mergeReportEnd');
+    });
+    // A failed delivery fails the session where it is awaited, not the next one.
+    reports = delivery.then((_) {}, onError: (Object _) {});
+    return delivery;
   }
 
   void _wake() {
