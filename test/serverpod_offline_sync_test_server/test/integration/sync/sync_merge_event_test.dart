@@ -318,6 +318,73 @@ void main() {
         });
       });
 
+      group('Given a person written in the personal space and another in a shared '
+          'space, and a client callback that throws,', () {
+        late UuidValue sharedSpaceId;
+        late StateError failure;
+        late List<OfflineSyncMergeEvent> clientEvents;
+
+        setUp(() async {
+          sharedSpaceId = await rawServerSession.offlineSync.spaces.create(
+            grants: {testCrdtUserId: OfflineSyncSpaceRole.readWrite},
+          );
+          // Adopts the shared space on the client.
+          await testClient.offlineSync.syncOnce(clientSession);
+          await client.Person.db.insertRow(
+            clientSession,
+            client.Person(name: 'personal-person'),
+          );
+          await clientSession.db.transactionForUser(
+            testCrdtUserId,
+            (tx) => client.Person.db.insertRow(
+              clientSession,
+              client.Person(name: 'shared-person'),
+              transaction: tx,
+            ),
+            spaceId: sharedSpaceId,
+          );
+          failure = StateError('client callback failed');
+          clientEvents = [];
+        });
+
+        group('when the client synchronizes once,', () {
+          late Object? syncError;
+
+          setUp(() async {
+            syncError = null;
+            try {
+              await testClient.offlineSync.syncOnce(
+                clientSession,
+                onMergeSuccess: (event) async {
+                  clientEvents.add(event);
+                  await Future<void>.delayed(Duration.zero);
+                  throw failure;
+                },
+              );
+            } on Object catch (error) {
+              syncError = error;
+            }
+          });
+
+          test('then the sync fails with the error of the first event.', () {
+            expect(syncError, same(failure));
+          });
+
+          test('then the callback receives no event after it fails.', () {
+            expect(clientEvents, [isA<OfflineSyncSentMerge>()]);
+          });
+
+          test('then both people stay committed on the server.', () async {
+            final people = await server.Person.db.find(serverSession);
+
+            expect(
+              people.map((person) => person.name),
+              unorderedEquals(['personal-person', 'shared-person']),
+            );
+          });
+        });
+      });
+
       group('Given a stale client with a personal write and a write in a space the '
           'server grants as readOnly,', () {
         late UuidValue sharedSpaceId;
@@ -1072,15 +1139,14 @@ void main() {
               )
               ..add(OfflineSyncCommitted(batchId: boundary.batchId));
             await _waitFor(() => events.isNotEmpty);
-            await Future(() async {
-              while (await server.Unique.db.findById(
+            await _waitFor(
+              () async =>
+                  await server.Unique.db.findById(
                     rawServerSession,
                     incoming.uuidRowId,
-                  ) ==
-                  null) {
-                await Future<void>.delayed(const Duration(milliseconds: 5));
-              }
-            }).timeout(const Duration(seconds: 10));
+                  ) !=
+                  null,
+            );
             // Lets the merge queue its event after the commit.
             await pumpEventQueue();
             release.complete();
@@ -1134,6 +1200,11 @@ void main() {
               );
             retried = (await next<OfflineSyncMergeChunk>()).changes;
             retryBoundary = await next<OfflineSyncEndOfBatch>();
+            // The retry can be sent before the older fact commits; acknowledging
+            // it only then keeps the order of the two events fixed.
+            await _waitFor(
+              () => events.any((event) => event is OfflineSyncReceivedMerge),
+            );
             input.add(OfflineSyncCommitted(batchId: retryBoundary.batchId));
             await _waitFor(() => events.length == 3);
           });
@@ -1193,11 +1264,11 @@ CrdtMergeInsert _uniqueInsert(UuidValue spaceId, String name, DateTime hlcDateti
   );
 }
 
-Future<void> _waitFor(bool Function() condition) async {
+Future<void> _waitFor(FutureOr<bool> Function() condition) async {
   final elapsed = Stopwatch()..start();
-  while (!condition()) {
+  while (!await condition()) {
     if (elapsed.elapsed > const Duration(seconds: 10)) {
-      throw StateError('Expected merge event did not arrive.');
+      throw StateError('The expected condition did not hold within 10 seconds.');
     }
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
