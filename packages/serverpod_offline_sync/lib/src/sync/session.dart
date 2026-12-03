@@ -35,6 +35,7 @@ class _SyncSession {
 
   Future<void> spaceWork = Future.value();
   Future<void> reports = Future.value();
+  bool reportFailed = false;
   Future<void>? sending;
   Future<void>? merging;
   Future<void>? handling;
@@ -307,10 +308,13 @@ class _SyncSession {
         inFlight = null;
         lastCapture = clock.now();
         OfflineSyncDiagnostics.event('sync.batchCommitted', {'batchId': event.batchId});
-        for (final id in batch.sentSpaces) {
-          if (skipped.contains(id)) continue;
-          await _report(id, received: false, batchHlc: batch.reportedHlcs[id]);
-        }
+        // Queue every space's event before awaiting any, so an inbound commit
+        // can't come between the events of one acknowledgement.
+        await Future.wait([
+          for (final id in batch.sentSpaces)
+            if (!skipped.contains(id))
+              _report(id, received: false, batchHlc: batch.reportedHlcs[id]),
+        ]);
         if (batch.finalForOnce) {
           if (spaces.isAuthoritative) {
             _finish();
@@ -416,10 +420,10 @@ class _SyncSession {
 
   /// Reports one committed batch for [spaceId] in one direction.
   ///
-  /// The event is built at once, with the session's committed clock for the
-  /// space, and delivered after every event built before it. An observer then
-  /// sees each space's `syncedHlc` grow, even when the other direction commits
-  /// while it runs.
+  /// The event is built and queued at once, with the session's committed clock
+  /// for the space, and delivered after every event queued before it. An
+  /// observer then sees each space's `syncedHlc` grow, even when the other
+  /// direction commits while it runs.
   Future<void> _report(
     UuidValue spaceId, {
     required bool received,
@@ -454,8 +458,15 @@ class _SyncSession {
             batchHlc: batchHlc,
           );
     final delivery = reports.then((_) async {
+      // The failure ends the session, so later events are not delivered.
+      if (reportFailed) return;
       OfflineSyncDiagnostics.event('sync.mergeReportStart');
-      await callback(event);
+      try {
+        await callback(event);
+      } on Object {
+        reportFailed = true;
+        rethrow;
+      }
       OfflineSyncDiagnostics.event('sync.mergeReportEnd');
     });
     // A failed delivery fails the session where it is awaited, not the next one.

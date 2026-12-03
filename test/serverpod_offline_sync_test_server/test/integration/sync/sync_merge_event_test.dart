@@ -955,6 +955,242 @@ void main() {
       });
     },
   );
+
+  withServerpod(
+    '[Offline sync merge events for a batch of two spaces]',
+    rollbackDatabase: RollbackDatabase.disabled,
+    (sessionBuilder, _) {
+      final rawServerSession = sessionBuilder.build();
+      final syncTables = [server.Unique.t];
+      rawServerSession.serverpod.initializeOfflineSync(syncTables: syncTables);
+
+      group('Given a server session with a batch for two spaces awaiting '
+          'acknowledgement and a callback held until released,', () {
+        late StreamController<OfflineSyncStreamEvent> input;
+        late StreamIterator<OfflineSyncStreamEvent> frames;
+        late List<OfflineSyncMergeEvent> events;
+        late Completer<void> release;
+        late OfflineSyncEndOfBatch boundary;
+        late UuidValue first;
+        late UuidValue second;
+        late Hlc secondSentHlc;
+
+        Future<T> next<T extends OfflineSyncStreamEvent>() async {
+          while (await frames.moveNext().timeout(const Duration(seconds: 5))) {
+            if (frames.current case final T frame) return frame;
+          }
+          throw StateError('The session ended before sending a $T.');
+        }
+
+        setUp(() async {
+          final userId = const Uuid().v7obj();
+          final sharedSpaceId = await rawServerSession.offlineSync.spaces.create(
+            grants: {userId: OfflineSyncSpaceRole.readWrite},
+          );
+          final serverSession = OfflineSyncDatabaseSession.wraps(
+            rawServerSession,
+            syncTables: syncTables,
+          );
+          await serverSession.db.initialize();
+          for (final spaceId in [userId, sharedSpaceId]) {
+            await serverSession.db.transactionForUser(
+              userId,
+              (tx) => server.Unique.db.insertRow(
+                serverSession,
+                server.Unique(name: 'local-$spaceId'),
+                transaction: tx,
+              ),
+              spaceId: spaceId,
+            );
+          }
+          events = [];
+          release = Completer<void>();
+          input = StreamController<OfflineSyncStreamEvent>();
+          frames = StreamIterator(
+            rawServerSession.offlineSync.sync(
+              userId: userId,
+              inbound: input.stream,
+              mode: OfflineSyncPeerMode.authoritative,
+              onMergeSuccess: (event) async {
+                events.add(event);
+                await release.future;
+              },
+            ),
+          );
+          addTearDown(() async {
+            if (!release.isCompleted) release.complete();
+            unawaited(input.close());
+            await frames.cancel();
+          });
+          final hello = await next<OfflineSyncConnect>();
+          input
+            ..add(
+              OfflineSyncConnect(
+                localNodeId: const Uuid().v7obj(),
+                syncTablesHash: hello.syncTablesHash,
+                spaces: [],
+              ),
+            )
+            ..add(OfflineSyncSinceRevision(uuidSpaceId: userId, nodeCheckpoints: []))
+            ..add(
+              OfflineSyncSinceRevision(uuidSpaceId: sharedSpaceId, nodeCheckpoints: []),
+            )
+            ..add(OfflineSyncReady());
+          final outgoing = (await next<OfflineSyncMergeChunk>()).changes;
+          boundary = await next<OfflineSyncEndOfBatch>();
+          final spaces = outgoing.map((change) => change.uuidSpaceId).toSet();
+          first = spaces.first;
+          second = spaces.last;
+          secondSentHlc = outgoing
+              .where((change) => change.uuidSpaceId == second)
+              .map((change) => change.hlc)
+              .reduce((a, b) => a.maxBetween(b));
+        });
+
+        group('when a newer fact for the second space starts merging before the '
+            'acknowledgement and commits while the first event is held,', () {
+          late CrdtMergeInsert incoming;
+
+          setUp(() async {
+            incoming = _uniqueInsert(
+              second,
+              'incoming',
+              secondSentHlc.datetime.add(const Duration(seconds: 1)),
+            );
+            // Added together, so the acknowledgement is read while the batch
+            // still merges.
+            input
+              ..add(OfflineSyncMergeChunk(batchId: 1, changes: [incoming]))
+              ..add(
+                OfflineSyncEndOfBatch(
+                  batchId: 1,
+                  finalForOnce: false,
+                  checkpoints: [
+                    OfflineSyncSpaceCheckpoint(uuidSpaceId: second, revision: 1),
+                  ],
+                ),
+              )
+              ..add(OfflineSyncCommitted(batchId: boundary.batchId));
+            await _waitFor(() => events.isNotEmpty);
+            await Future(() async {
+              while (await server.Unique.db.findById(
+                    rawServerSession,
+                    incoming.uuidRowId,
+                  ) ==
+                  null) {
+                await Future<void>.delayed(const Duration(milliseconds: 5));
+              }
+            }).timeout(const Duration(seconds: 10));
+            // Lets the merge queue its event after the commit.
+            await pumpEventQueue();
+            release.complete();
+            await _waitFor(() => events.length == 3);
+          });
+
+          test('then both sent events come before the received one.', () {
+            expect(events.map(_directionAndSpace), [
+              ('sent', first),
+              ('sent', second),
+              ('received', second),
+            ]);
+          });
+
+          test("then the second space's committed clock grows.", () {
+            expect(
+              events
+                  .where((event) => event.spaceUuid == second)
+                  .map((event) => event.syncedHlc),
+              [secondSentHlc, incoming.hlc],
+            );
+          });
+        });
+
+        group('when the peer skips the second space, sends an older fact for it '
+            'and acknowledges the retried batch,', () {
+          late CrdtMergeInsert older;
+          late List<CrdtMergeChange> retried;
+          late OfflineSyncEndOfBatch retryBoundary;
+
+          setUp(() async {
+            release.complete();
+            input.add(
+              OfflineSyncCommitted(batchId: boundary.batchId, skippedSpaces: [second]),
+            );
+            older = _uniqueInsert(
+              second,
+              'older',
+              secondSentHlc.datetime.subtract(const Duration(seconds: 1)),
+            );
+            input
+              ..add(OfflineSyncMergeChunk(batchId: 1, changes: [older]))
+              ..add(
+                OfflineSyncEndOfBatch(
+                  batchId: 1,
+                  finalForOnce: false,
+                  checkpoints: [
+                    OfflineSyncSpaceCheckpoint(uuidSpaceId: second, revision: 1),
+                  ],
+                ),
+              );
+            retried = (await next<OfflineSyncMergeChunk>()).changes;
+            retryBoundary = await next<OfflineSyncEndOfBatch>();
+            input.add(OfflineSyncCommitted(batchId: retryBoundary.batchId));
+            await _waitFor(() => events.length == 3);
+          });
+
+          test('then the retried batch carries only the second space.', () {
+            expect(retried.map((change) => change.uuidSpaceId).toSet(), {second});
+            expect(
+              retryBoundary.checkpoints.map((checkpoint) => checkpoint.uuidSpaceId),
+              [
+                second,
+              ],
+            );
+          });
+
+          test('then the second space is reported as sent only after its retry.', () {
+            expect(events.map(_directionAndSpace), [
+              ('sent', first),
+              ('received', second),
+              ('sent', second),
+            ]);
+          });
+
+          test(
+            "then the skipped batch leaves the second space's committed clock alone.",
+            () {
+              expect(
+                events
+                    .where((event) => event.spaceUuid == second)
+                    .map((event) => event.syncedHlc),
+                [older.hlc, secondSentHlc],
+              );
+            },
+          );
+        });
+      });
+    },
+  );
+}
+
+/// The direction and space of [event], for comparing the order of events.
+(String, UuidValue) _directionAndSpace(OfflineSyncMergeEvent event) => (
+  event is OfflineSyncSentMerge ? 'sent' : 'received',
+  event.spaceUuid,
+);
+
+/// An insertion of a `Unique` row in [spaceId], authored by another replica.
+CrdtMergeInsert _uniqueInsert(UuidValue spaceId, String name, DateTime hlcDatetime) {
+  final rowId = const Uuid().v7obj();
+  return CrdtMergeInsert(
+    uuidSpaceId: spaceId,
+    tableName: server.Unique.t.tableName,
+    uuidRowId: rowId,
+    uuidNodeId: const Uuid().v7obj(),
+    hlcDatetime: hlcDatetime,
+    hlcCounter: 0,
+    data: server.Unique(id: rowId, name: name),
+  );
 }
 
 Future<void> _waitFor(bool Function() condition) async {
