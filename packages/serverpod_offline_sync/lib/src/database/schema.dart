@@ -65,8 +65,7 @@ class CrdtSchemaRegistry {
         _session.db.serializationManager.getTargetTableDefinitions();
     _tableDefinitionsByName = {
       for (final table in definitions)
-        (table.schema == 'public' ? table.name : '${table.schema}.${table.name}'):
-            table,
+        if (table.schema == 'public') table.name: table,
     };
     final tablesMissingDefinitions = [
       for (final table in syncTables)
@@ -139,11 +138,17 @@ class CrdtSchemaRegistry {
       tableDefinitionsByName,
     );
     if (tablesMissingSpaceIdRelation.isNotEmpty) {
+      final constraints = [
+        for (final name in tablesMissingSpaceIdRelation)
+          for (final fk in tableDefinitionsByName[name]!.foreignKeys)
+            if (fk.columns.contains('spaceId')) fk.constraintName,
+      ]..sort();
       throw StateError(
         'CRDT synced tables must declare spaceId as a cascade relation to '
         'offline_sync_spaces, but ${tablesMissingSpaceIdRelation.length} table(s) are '
         'missing this relation: '
         '${tablesMissingSpaceIdRelation.map((t) => '"$t"').join(', ')}'
+        '${constraints.isEmpty ? '' : '. Check the ownership constraints: ${constraints.join(', ')}'}'
         '$_spaceIdFieldHelp',
       );
     }

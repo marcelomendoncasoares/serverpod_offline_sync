@@ -110,7 +110,8 @@ class OfflineSyncEngine {
 
   late final Map<String, String> _classNamesByTableName = {
     for (final definition in _serializationManager.getTargetTableDefinitions())
-      if (definition.dartName != null) definition.name: definition.dartName!,
+      if (definition.schema == 'public' && definition.dartName != null)
+        definition.name: definition.dartName!,
   };
 
   /// The deterministic hash representing the current synchronized schema.
@@ -743,7 +744,8 @@ class OfflineSyncEngine {
     required List<TableDefinition> tableDefinitions,
   }) {
     final tableDefinitionsByName = {
-      for (final definition in tableDefinitions) definition.name: definition,
+      for (final definition in tableDefinitions)
+        if (definition.schema == 'public') definition.name: definition,
     };
 
     final sortedTables = syncTables.toList()

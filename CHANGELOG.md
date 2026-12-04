@@ -1,5 +1,7 @@
 ## Unreleased
 
+- fix: Rejects foreign keys that cross the offline sync boundary during initialization. Remove those constraints or sync both application tables.
+
 - fix: Keeps `includeHiddenRows` queries and watches inside the user's spaces.
   They returned the rows of every space in the database: other users' rows in a
   server `transactionForUser`, and the rows of spaces the user lost access to on

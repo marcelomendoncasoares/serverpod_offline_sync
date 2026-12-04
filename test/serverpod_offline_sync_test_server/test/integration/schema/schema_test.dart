@@ -29,6 +29,7 @@ void main() {
         () {
           final fk = owner.copyWith(
             constraintName: 'example_fk',
+            onDelete: ForeignKeyAction.restrict,
             columns: columns,
             referenceTable: parent,
             referenceColumns: targets,
