@@ -92,6 +92,7 @@ BEGIN SELECT RAISE(ABORT, 'interrupted fallback update'); END
         },
       );
     });
+
     test('when the first read after changing back is a watch, '
         'then its first event uses the current fallback.', () async {
       final oldDevice = _openWithFallback(device.raw, oldFallback);
