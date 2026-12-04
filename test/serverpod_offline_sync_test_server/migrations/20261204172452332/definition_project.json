@@ -2405,7 +2405,22 @@
           "dartType": "UuidValue?"
         }
       ],
-      "foreignKeys": [],
+      "foreignKeys": [
+        {
+          "__className__": "serverpod.ForeignKeyDefinition",
+          "constraintName": "unique_no_release_fk_0",
+          "columns": [
+            "spaceId"
+          ],
+          "referenceTable": "offline_sync_spaces",
+          "referenceTableSchema": "public",
+          "referenceColumns": [
+            "id"
+          ],
+          "onUpdate": 3,
+          "onDelete": 4
+        }
+      ],
       "indexes": [
         {
           "__className__": "serverpod.IndexDefinition",

@@ -3,9 +3,70 @@ import 'package:serverpod_offline_sync_test_client/serverpod_offline_sync_test_c
 import 'package:test/test.dart';
 
 import '../test_tools/client_session.dart';
+import '../test_tools/sync_topology.dart';
 
 void main() {
   initTestClientSession();
+
+  group(
+    'Given local rows owned by two spaces and a synced person in the first space,',
+    () {
+      late SyncNode device;
+      late OfflineSyncSpace firstSpace;
+      late UniqueNoRelease firstLocalRow;
+      late UniqueNoRelease secondLocalRow;
+      late Person person;
+
+      setUp(() async {
+        device = await syncNode(testSession, syncTables);
+        final spaces = OfflineSyncSpaceManager(device.offlineSync);
+        firstSpace = await spaces.getOrCreate(testCrdtUserId);
+        final secondSpace = await spaces.getOrCreate(const Uuid().v7obj());
+        [firstLocalRow, secondLocalRow] = await UniqueNoRelease.db.insert(
+          device.offlineSync,
+          [
+            UniqueNoRelease(spaceId: firstSpace.id, categoryId: 1),
+            UniqueNoRelease(spaceId: secondSpace.id, categoryId: 1),
+          ],
+        );
+        person = await device.offlineSync.db.transactionForUser(
+          testCrdtUserId,
+          (tx) => Person.db.insertRow(
+            device.offlineSync,
+            Person(name: 'Ada'),
+            transaction: tx,
+          ),
+        );
+      });
+
+      test(
+        'when the first space is purged, '
+        'then only the local row owned by the second space survives.',
+        () async {
+          await OfflineSyncSpace.db.deleteRow(device.offlineSync, firstSpace);
+
+          final surviving = await UniqueNoRelease.db.find(device.raw);
+          expect(surviving.map((row) => row.id), [secondLocalRow.id]);
+        },
+      );
+
+      test(
+        'when the device syncs the first space with a peer, '
+        'then the peer receives the person and the space-owned local row stays on the device.',
+        () async {
+          final peer = await syncNode(await createAdditionalTestSession(), syncTables);
+          await pushChanges(device, peer);
+
+          expect(await Person.db.findById(peer.offlineSync, person.id!), isNotNull);
+          expect(await UniqueNoRelease.db.find(peer.raw), isEmpty);
+          expect(
+            await UniqueNoRelease.db.findById(device.raw, firstLocalRow.id!),
+            isNotNull,
+          );
+        },
+      );
+    },
+  );
 
   group(
     'Given a purged space and a surviving space, each owning domain rows and '

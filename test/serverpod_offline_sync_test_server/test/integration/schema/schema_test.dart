@@ -86,7 +86,7 @@ void main() {
     );
 
     test(
-      'when the ordinary table references the space metadata table through spaceId, '
+      'when the ordinary table restricts deletion of its space, '
       'then initialization identifies the unsupported foreign key.',
       () {
         expect(
@@ -94,6 +94,47 @@ void main() {
             domain,
             withForeignKey(local, parent: 'offline_sync_spaces', columns: ['spaceId']),
           ]),
+          reportsForeignKey(
+            'public.local_record(spaceId) -> public.offline_sync_spaces(id)',
+          ),
+        );
+      },
+    );
+
+    test(
+      'when the ordinary table requires a space and cascades on its deletion, '
+      'then initialization accepts the ownership relation.',
+      () {
+        final requiredOwner = local.copyWith(
+          columns: [
+            for (final column in local.columns)
+              if (column.name == 'spaceId')
+                column.copyWith(isNullable: false)
+              else
+                column,
+          ],
+          foreignKeys: [owner],
+        );
+        expect(() => initialize([domain, requiredOwner]), returnsNormally);
+      },
+    );
+
+    test(
+      'when the ordinary table declares its cascading spaceId as text, '
+      'then initialization reports the invalid ownership relation.',
+      () {
+        final invalidOwner = local.copyWith(
+          columns: [
+            for (final column in local.columns)
+              if (column.name == 'spaceId')
+                column.copyWith(columnType: ColumnType.text, dartType: 'String?')
+              else
+                column,
+          ],
+          foreignKeys: [owner.copyWith(constraintName: 'example_fk')],
+        );
+        expect(
+          () => initialize([domain, invalidOwner]),
           reportsForeignKey(
             'public.local_record(spaceId) -> public.offline_sync_spaces(id)',
           ),

@@ -2010,7 +2010,18 @@ class Protocol extends _isd.DatabaseSerializationManager
           dartType: 'UuidValue?',
         ),
       ],
-      foreignKeys: [],
+      foreignKeys: [
+        _isd.ForeignKeyDefinition(
+          constraintName: 'unique_no_release_fk_0',
+          columns: ['spaceId'],
+          referenceTable: 'offline_sync_spaces',
+          referenceTableSchema: 'public',
+          referenceColumns: ['id'],
+          onUpdate: _isd.ForeignKeyAction.noAction,
+          onDelete: _isd.ForeignKeyAction.cascade,
+          matchType: null,
+        ),
+      ],
       indexes: [
         _isd.IndexDefinition(
           indexName: 'unique_no_release__spaceId__categoryId__unique_idx',

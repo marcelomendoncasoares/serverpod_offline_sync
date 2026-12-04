@@ -7,7 +7,8 @@ CREATE TABLE "new_unique_no_release" (
     "id" BLOB PRIMARY KEY DEFAULT (unhex(printf('%012x', CAST(unixepoch('now', 'subsecond') * 1000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2, 3) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(8)), 2, 15))),
     "spaceId" INTEGER,
     "categoryId" INTEGER NOT NULL,
-    "value" BLOB
+    "value" BLOB,
+    CONSTRAINT "unique_no_release_fk_0" FOREIGN KEY ("spaceId") REFERENCES "offline_sync_spaces" ("id") ON DELETE CASCADE ON UPDATE NO ACTION
 ) STRICT;
 
 INSERT INTO "new_unique_no_release" ("id", "spaceId", "categoryId") SELECT "id", "spaceId", "categoryId" FROM "unique_no_release";

@@ -689,13 +689,13 @@ List<String> _missingCrdtSpaceRelations(
   ];
 }
 
+bool _isIntegerSpaceId(ColumnDefinition column) =>
+    column.name == 'spaceId' &&
+    (column.columnType == ColumnType.bigint || column.columnType == ColumnType.integer);
+
 bool _hasCrdtSpaceRelation(TableDefinition tableDefinition) {
   return tableDefinition.columns.any(
-        (column) =>
-            column.name == 'spaceId' &&
-            column.isNullable &&
-            (column.columnType == ColumnType.bigint ||
-                column.columnType == ColumnType.integer),
+        (column) => column.isNullable && _isIntegerSpaceId(column),
       ) &&
       tableDefinition.foreignKeys.any(_isCrdtSpaceForeignKey);
 }
@@ -729,7 +729,8 @@ void _validateForeignKeyBoundaries(
     final child = (table.schema, table.name);
     for (final fk in table.foreignKeys) {
       final parent = (fk.referenceTableSchema, fk.referenceTable);
-      if (synced.contains(child) && _isCrdtSpaceForeignKey(fk)) continue;
+      // Any application table can opt into physical deletion with its local space.
+      if (_isCrdtSpaceForeignKey(fk) && table.columns.any(_isIntegerSpaceId)) continue;
       if (_metadataTables.contains(child) == _metadataTables.contains(parent) &&
           synced.contains(child) == synced.contains(parent) &&
           (!synced.contains(child) ||
@@ -747,7 +748,7 @@ void _validateForeignKeyBoundaries(
     'Unsupported offline sync foreign keys: ${(violations..sort()).join('; ')}. '
     'Keep related application tables on the same side of the sync boundary or '
     'remove the relation. Synced relations must use a single column. Only '
-    'the reserved spaceId ownership relation to offline_sync_spaces.id with '
+    'the integer spaceId ownership relation to offline_sync_spaces.id with '
     'onDelete=Cascade may reference sync metadata.',
   );
 }

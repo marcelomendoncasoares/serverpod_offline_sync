@@ -308,7 +308,11 @@ fundamental to the design and can never be lifted.
   `String`/`UuidValue`/nullable column.
 - All 1:1 relations must have the foreign-key column nullable (`optional`
   relation).
-- Each synced table owns one cross-boundary relation, `spaceId -> offline_sync_spaces.id`. All other foreign keys must stay within their sync boundary.
+- Foreign keys between application tables must connect two synced tables or two
+  non-synced tables. A non-synced table can also declare an integer `spaceId`
+  referencing `offline_sync_spaces.id` with `onDelete=Cascade`. Deleting the
+  space removes its local rows. Those rows stay on the device or server that
+  stored them.
 - Non-nullable foreign-key relations must be declared as `deferred`.
 
 Respecting these limitations, all other database invariants — including every

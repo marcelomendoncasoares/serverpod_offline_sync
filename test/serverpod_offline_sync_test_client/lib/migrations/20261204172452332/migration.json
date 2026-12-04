@@ -43,9 +43,7 @@
         ],
         "deleteIndexes": [],
         "addForeignKeys": [],
-        "deleteForeignKeys": [
-          "unique_no_release_fk_0"
-        ],
+        "deleteForeignKeys": [],
         "warnings": [
           {
             "__className__": "serverpod.DatabaseMigrationWarning",
