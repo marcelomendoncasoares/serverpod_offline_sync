@@ -79,6 +79,8 @@ class CrdtSchemaRegistry {
       );
     }
     final tableDefinitionsByName = _tableDefinitionsByName;
+    _validateForeignKeyBoundaries(syncTables, definitions);
+
     final globalUniqueIndexes = _globalUniqueIndexViolations(
       syncTables,
       tableDefinitionsByName,
@@ -152,8 +154,6 @@ class CrdtSchemaRegistry {
         '$_spaceIdFieldHelp',
       );
     }
-
-    _validateForeignKeyBoundaries(syncTables, definitions);
 
     final nonDeferredForeignKeys = _nonDeferredForeignKeyViolations(
       syncTables,
@@ -736,7 +736,7 @@ void _validateForeignKeyBoundaries(
     'Unsupported offline sync foreign keys: ${(violations..sort()).join('; ')}. '
     'Keep related application tables on the same side of the sync boundary or '
     'remove the relation. Synced relations must use a single column. Only '
-    'the reserved spaceId ownership relation may reference sync metadata.',
+    'the reserved spaceId ownership relation to offline_sync_spaces.id with onDelete=Cascade may reference sync metadata.',
   );
 }
 

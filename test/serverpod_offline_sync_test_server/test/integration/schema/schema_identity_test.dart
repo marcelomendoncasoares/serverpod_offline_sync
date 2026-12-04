@@ -31,6 +31,23 @@ class _SchemaWithAuditAddress extends DatabaseSerializationManager {
 
 void main() {
   initTestClientSession(createSessionPerTest: false);
+  test('Given a unique foreign key to an untracked person, when initializing, '
+      'then the diagnostic identifies the foreign key and both endpoints.', () async {
+    final session = OfflineSyncDatabaseSession.wraps(
+      await createAdditionalTestSession(),
+      syncTables: [app.Address.t],
+    );
+    await expectLater(
+      session.db.initialize(),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'constraint',
+          contains('address_fk_1: public.address(inhabitantId) -> public.person(id)'),
+        ),
+      ),
+    );
+  });
   for (final audit in [false, true]) {
     test(
       'Given a public address and ${audit ? 'a same-named audit table' : 'no audit table'}, '

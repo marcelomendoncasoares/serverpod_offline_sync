@@ -529,7 +529,7 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: [UniqueNoRelease.t],
+          syncTables: [...testSyncTables, UniqueNoRelease.t],
         ),
         throwsA(
           isA<StateError>().having(
@@ -552,7 +552,7 @@ void main() {
     () async {
       final offlineSyncSession = OfflineSyncDatabaseSession.wraps(
         testSession,
-        syncTables: [UniqueNoRelease.t],
+        syncTables: [...testSyncTables, UniqueNoRelease.t],
       );
 
       await expectLater(
@@ -637,7 +637,7 @@ void main() {
             (e) => e.message,
             'message',
             contains(
-              'CRDT synced tables must declare spaceId as a cascade relation to offline_sync_spaces',
+              'spaceId ownership relation to offline_sync_spaces.id with onDelete=Cascade',
             ),
           ),
         ),
