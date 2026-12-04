@@ -309,12 +309,9 @@ fundamental to the design and can never be lifted.
 - All 1:1 relations must have the foreign-key column nullable (`optional`
   relation).
 - Foreign keys between application tables must connect two synced tables or two
-  non-synced tables. A non-synced table can reference `offline_sync_spaces.id`
-  through any number of separate integer columns, each with its own name and
-  delete action. On space deletion, `Cascade` removes
-  local rows and `SetNull` clears a nullable reference. With `Restrict` or
-  `NoAction`, the app must clear the references or delete those rows before
-  the purge can commit. These rows stay local to the device or server.
+  non-synced tables.
+- Non-synced tables can reference `offline_sync_spaces.id` through any integer
+  column. See [supported delete actions](docs/sync-non-sync-relations.md#space-references-on-non-synced-tables).
 - Non-nullable foreign keys between synced application tables must be declared
   as `deferred`.
 

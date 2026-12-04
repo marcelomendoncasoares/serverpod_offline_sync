@@ -69,15 +69,24 @@ Allowed under the normal FK invariant rules:
 
 Ignored by CRDT. These relations are normal application/database relations.
 
-### Application table → `offline_sync_spaces`
+### Space ownership on synced tables
 
-Each reference uses a single integer column targeting
-`public.offline_sync_spaces.id`, with `onUpdate=NoAction` or no SQL update
-action specified. Every synced table requires a nullable `spaceId` with
-`onDelete=Cascade` so a purge removes its rows and their CRDT metadata.
+Every synced table requires this ownership relation.
 
-On a non-synced table, the app chooses the name and delete action for each
-reference. For example, a transfer can reference two spaces through
+- The child column is `spaceId`.
+- Its type is nullable `int`.
+- The parent table is `public.offline_sync_spaces`.
+- The parent column is `id`.
+- `onDelete` is `Cascade`.
+- `onUpdate` is `NoAction` or unspecified.
+
+Deleting the space purges its synced rows and their CRDT metadata.
+
+### Space references on non-synced tables
+
+Each foreign key to `public.offline_sync_spaces.id` uses one integer column.
+The app chooses its name and delete action. `onUpdate` is `NoAction` or
+unspecified. For example, a transfer can reference two spaces through
 `fromSpaceId` and `toSpaceId`. Its rows stay local.
 
 | Delete action | Effect when the local space is deleted |
