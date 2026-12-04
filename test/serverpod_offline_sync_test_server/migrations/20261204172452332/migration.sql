@@ -201,9 +201,9 @@ INSERT INTO "serverpod_migrations" ("module", "version", "timestamp")
 -- MIGRATION VERSION FOR serverpod_offline_sync
 --
 INSERT INTO "serverpod_migrations" ("module", "version", "timestamp")
-    VALUES ('serverpod_offline_sync', '20261029055509545', (unixepoch('now', 'subsecond') * 1000))
+    VALUES ('serverpod_offline_sync', '20261204164509507', (unixepoch('now', 'subsecond') * 1000))
     ON CONFLICT ("module")
-    DO UPDATE SET "version" = '20261029055509545', "timestamp" = (unixepoch('now', 'subsecond') * 1000);
+    DO UPDATE SET "version" = '20261204164509507', "timestamp" = (unixepoch('now', 'subsecond') * 1000);
 
 
 COMMIT;

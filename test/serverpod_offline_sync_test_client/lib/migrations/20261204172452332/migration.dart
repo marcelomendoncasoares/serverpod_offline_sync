@@ -213,9 +213,9 @@ INSERT INTO "serverpod_migrations" ("module", "version", "timestamp")
 -- MIGRATION VERSION FOR serverpod_offline_sync
 --
 INSERT INTO "serverpod_migrations" ("module", "version", "timestamp")
-    VALUES ('serverpod_offline_sync', '20261029055509545', (unixepoch('now', 'subsecond') * 1000))
+    VALUES ('serverpod_offline_sync', '20261204164509507', (unixepoch('now', 'subsecond') * 1000))
     ON CONFLICT ("module")
-    DO UPDATE SET "version" = '20261029055509545', "timestamp" = (unixepoch('now', 'subsecond') * 1000);
+    DO UPDATE SET "version" = '20261204164509507', "timestamp" = (unixepoch('now', 'subsecond') * 1000);
 
 
 COMMIT;
@@ -1298,7 +1298,8 @@ CREATE TABLE "offline_sync_spaces" (
     "id" INTEGER PRIMARY KEY,
     "uuidSpaceId" BLOB NOT NULL DEFAULT (unhex(printf('%012x', CAST(unixepoch('now', 'subsecond') * 1000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2, 3) || substr('89AB', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(8)), 2, 15))),
     "lastHlc" BLOB,
-    "syncRevision" INTEGER NOT NULL DEFAULT (0)
+    "syncRevision" INTEGER NOT NULL DEFAULT (0),
+    "projectionSchemaHash" TEXT
 ) STRICT;
 
 -- Indexes
@@ -1486,9 +1487,9 @@ INSERT INTO "serverpod_migrations" ("module", "version", "timestamp")
 -- MIGRATION VERSION FOR serverpod_offline_sync
 --
 INSERT INTO "serverpod_migrations" ("module", "version", "timestamp")
-    VALUES ('serverpod_offline_sync', '20261029055509545', (unixepoch('now', 'subsecond') * 1000))
+    VALUES ('serverpod_offline_sync', '20261204164509507', (unixepoch('now', 'subsecond') * 1000))
     ON CONFLICT ("module")
-    DO UPDATE SET "version" = '20261029055509545', "timestamp" = (unixepoch('now', 'subsecond') * 1000);
+    DO UPDATE SET "version" = '20261204164509507', "timestamp" = (unixepoch('now', 'subsecond') * 1000);
 
 
 COMMIT;

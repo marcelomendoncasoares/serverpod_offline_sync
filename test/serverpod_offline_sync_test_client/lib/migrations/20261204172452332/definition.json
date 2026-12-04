@@ -6292,6 +6292,14 @@
           "isNullable": false,
           "columnDefault": "0",
           "dartType": "int"
+        },
+        {
+          "__className__": "serverpod.ColumnDefinition",
+          "name": "projectionSchemaHash",
+          "fieldName": "projectionSchemaHash",
+          "columnType": 0,
+          "isNullable": true,
+          "dartType": "String?"
         }
       ],
       "foreignKeys": [],
@@ -6333,7 +6341,7 @@
     {
       "__className__": "serverpod.DatabaseMigrationVersion",
       "module": "serverpod_offline_sync",
-      "version": "20261029055509545"
+      "version": "20261204164509507"
     }
   ],
   "migrationApiVersion": 1

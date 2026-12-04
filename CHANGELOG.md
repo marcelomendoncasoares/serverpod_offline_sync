@@ -21,6 +21,12 @@
 - fix: A client `onMergeSuccess` callback that fails after the server closes the
   stream now ends the sync with its error instead of being ignored.
 - fix: Rejects foreign keys that cross the offline sync boundary during initialization. Remove those constraints or sync both application tables.
+- fix: Rejects sync when peers use different fallback UUIDs for an
+  `onDelete=SetDefault` relation. Projects with these relations must upgrade
+  the server and clients together because older releases omit the fallback
+  from the sync schema hash. Apply the module migration on the server and
+  clients. On first open, each existing space rebuilds its stored projection
+  before syncing. Later opens rebuild spaces whose schema has changed.
 
 ## 0.0.13
 

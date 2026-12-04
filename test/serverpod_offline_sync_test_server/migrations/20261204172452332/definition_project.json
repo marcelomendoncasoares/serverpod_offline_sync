@@ -2924,7 +2924,7 @@
     {
       "__className__": "serverpod.DatabaseMigrationVersion",
       "module": "serverpod_offline_sync",
-      "version": "20261029055509545"
+      "version": "20261204164509507"
     }
   ],
   "migrationApiVersion": 1
