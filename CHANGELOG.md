@@ -1,20 +1,31 @@
 ## Unreleased
 
+- feat: BREAKING. Passes one `OfflineSyncMergeEvent` per space and batch to the
+  `onMergeSuccess` callback instead of positional arguments. Its type tells
+  whether this side received the changes or the peer committed the ones it sent.
+- feat: BREAKING. Replaces the `onMergeSuccess` argument of the server's
+  `session.offlineSync.sync` with
+  `pod.configureOfflineSync(onMergeSuccess: (session, event) { ... })`, called
+  before `pod.start()`. It reacts to every sync session on the server, including
+  those opened through the module endpoint, and a failing callback is logged
+  without failing the sync.
+- feat: Lets server code call `transactionForUser` and `transactionForSpaces`
+  on `session.db`, which Serverpod types as a plain `Database`. These calls and
+  `offlineSyncDb` also work in `withServerpod` tests, where `serverpod_test`
+  puts a proxy in front of the database. Writes through them there need
+  `rollbackDatabase: RollbackDatabase.disabled`.
+- fix: Keeps `includeHiddenRows` queries and watches inside the user's spaces.
+  They returned the rows of every space in the database: other users' rows in a
+  server `transactionForUser`, and the rows of spaces the user lost access to on
+  clients.
+- fix: A client `onMergeSuccess` callback that fails after the server closes the
+  stream now ends the sync with its error instead of being ignored.
 - fix: Rejects sync when peers use different fallback UUIDs for an
   `onDelete=SetDefault` relation. Projects with these relations must upgrade
   the server and clients together because older releases omit the fallback
   from the sync schema hash. Apply the module migration on the server and
   clients. On first open, each existing space rebuilds its stored projection
   before syncing. Later opens rebuild spaces whose schema has changed.
-- fix: Keeps `includeHiddenRows` queries and watches inside the user's spaces.
-  They returned the rows of every space in the database: other users' rows in a
-  server `transactionForUser`, and the rows of spaces the user lost access to on
-  clients.
-- feat: Lets server code call `transactionForUser` and `transactionForSpaces`
-  on `session.db`, which Serverpod types as a plain `Database`. These calls and
-  `offlineSyncDb` also work in `withServerpod` tests, where `serverpod_test`
-  puts a proxy in front of the database. Writes through them there need
-  `rollbackDatabase: RollbackDatabase.disabled`.
 
 ## 0.0.13
 
