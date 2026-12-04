@@ -181,10 +181,20 @@ ANALYZE "crdt_data_tombstone";
           });
 
           tearDownAll(() async {
-            await raw.db.unsafeSimpleExecute('''
-DELETE FROM "offline_sync_spaces" WHERE "id" IN (31, 32);
-DELETE FROM "crdt_nodes" WHERE "id" = 41;
-''');
+            await raw.db.transaction((tx) async {
+              await OfflineSyncSpace.db.deleteWhere(
+                raw,
+                where: (t) => t.id.inSet(<int>{31, 32}),
+                transaction: tx,
+                noReturn: true,
+              );
+              await CrdtNode.db.deleteWhere(
+                raw,
+                where: (t) => t.id.equals(41),
+                transaction: tx,
+                noReturn: true,
+              );
+            });
           });
 
           group(
