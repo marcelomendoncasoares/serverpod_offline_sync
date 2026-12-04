@@ -38,6 +38,7 @@ void main() {
 
     TableDefinition localSpaceReference(
       ForeignKeyAction? onDelete, {
+      String columnName = 'spaceId',
       bool nullable = true,
       ForeignKeyAction? onUpdate,
       DeferrableConstraint? deferrable,
@@ -45,13 +46,14 @@ void main() {
       columns: [
         for (final column in local.columns)
           if (column.name == 'spaceId')
-            column.copyWith(isNullable: nullable)
+            column.copyWith(name: columnName, isNullable: nullable)
           else
             column,
       ],
       foreignKeys: [
         owner.copyWith(
           constraintName: 'example_fk',
+          columns: [columnName],
           onDelete: onDelete,
           onUpdate: onUpdate,
           deferrable: deferrable,
@@ -115,6 +117,92 @@ void main() {
         expect(
           () => initialize([domain, localSpaceReference(.cascade, nullable: false)]),
           returnsNormally,
+        );
+      },
+    );
+
+    test(
+      'when the ordinary table references a space through workspaceId, '
+      'then initialization accepts the relation.',
+      () {
+        expect(
+          () => initialize([
+            domain,
+            localSpaceReference(.cascade, columnName: 'workspaceId'),
+          ]),
+          returnsNormally,
+        );
+      },
+    );
+
+    test(
+      'when the ordinary table references spaces through both fromSpaceId and toSpaceId, '
+      'then initialization accepts both relations.',
+      () {
+        final source = localSpaceReference(
+          .restrict,
+          columnName: 'fromSpaceId',
+          nullable: false,
+        );
+        final target = localSpaceReference(.setNull, columnName: 'toSpaceId');
+        final transfer = source.copyWith(
+          columns: [
+            ...source.columns,
+            target.columns.singleWhere((c) => c.name == 'toSpaceId'),
+          ],
+          foreignKeys: [
+            ...source.foreignKeys,
+            target.foreignKeys.single.copyWith(constraintName: 'to_space_fk'),
+          ],
+        );
+
+        expect(() => initialize([domain, transfer]), returnsNormally);
+      },
+    );
+
+    test(
+      'when the ordinary table requests SetNull on a required workspaceId alongside a nullable spaceId, '
+      'then initialization reports the required workspaceId reference.',
+      () {
+        final required = localSpaceReference(
+          .setNull,
+          columnName: 'workspaceId',
+          nullable: false,
+        );
+        final both = required.copyWith(
+          columns: [
+            ...required.columns,
+            local.columns.singleWhere((c) => c.name == 'spaceId'),
+          ],
+        );
+
+        expect(
+          () => initialize([domain, both]),
+          reportsForeignKey(
+            'public.local_record(workspaceId) -> public.offline_sync_spaces(id)',
+          ),
+        );
+      },
+    );
+
+    test(
+      'when the synced table adds a cascading workspaceId alongside its spaceId ownership relation, '
+      'then initialization reports the extra workspaceId reference.',
+      () {
+        final extra = localSpaceReference(.cascade, columnName: 'workspaceId');
+        final both = domain.copyWith(
+          columns: [
+            ...domain.columns,
+            extra.columns.singleWhere((c) => c.name == 'workspaceId'),
+          ],
+          foreignKeys: [...domain.foreignKeys, extra.foreignKeys.single],
+        );
+
+        expect(
+          () => initialize([both, local]),
+          reportsForeignKey(
+            'public.domain_record(workspaceId) -> public.offline_sync_spaces(id)',
+          ),
         );
       },
     );
@@ -882,7 +970,9 @@ void main() {
           isA<StateError>().having(
             (e) => e.message,
             'message',
-            contains('Synced tables require onDelete=Cascade.'),
+            contains(
+              'Synced tables require the spaceId ownership column with onDelete=Cascade.',
+            ),
           ),
         ),
       );

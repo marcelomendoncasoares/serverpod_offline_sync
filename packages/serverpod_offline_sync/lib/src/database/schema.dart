@@ -689,8 +689,8 @@ List<String> _missingCrdtSpaceRelations(
   ];
 }
 
-ColumnDefinition? _integerSpaceId(TableDefinition table) {
-  final column = table.findColumnNamed('spaceId');
+ColumnDefinition? _integerColumn(TableDefinition table, String name) {
+  final column = table.findColumnNamed(name);
   return switch (column?.columnType) {
     ColumnType.bigint || ColumnType.integer => column,
     _ => null,
@@ -698,15 +698,16 @@ ColumnDefinition? _integerSpaceId(TableDefinition table) {
 }
 
 bool _hasCrdtSpaceRelation(TableDefinition table) =>
-    _integerSpaceId(table)?.isNullable == true &&
+    _integerColumn(table, 'spaceId')?.isNullable == true &&
     table.foreignKeys.any(_isCrdtSpaceForeignKey);
 
 bool _isCrdtSpaceForeignKey(ForeignKeyDefinition fk) =>
-    fk.onDelete == ForeignKeyAction.cascade && _isSpaceIdReference(fk);
+    _isSpaceReference(fk) &&
+    fk.columns.single == 'spaceId' &&
+    fk.onDelete == ForeignKeyAction.cascade;
 
-bool _isSpaceIdReference(ForeignKeyDefinition fk) {
+bool _isSpaceReference(ForeignKeyDefinition fk) {
   return fk.columns.length == 1 &&
-      fk.columns.single == 'spaceId' &&
       fk.referenceTableSchema == 'public' &&
       fk.referenceTable == 'offline_sync_spaces' &&
       fk.referenceColumns.length == 1 &&
@@ -719,13 +720,18 @@ bool _allowsSpaceReference(
   ForeignKeyDefinition fk, {
   required bool isSynced,
 }) {
-  if (!_isSpaceIdReference(fk)) return false;
-  final column = _integerSpaceId(table);
+  if (isSynced) {
+    return _isCrdtSpaceForeignKey(fk) && _integerColumn(table, 'spaceId') != null;
+  }
+  if (!_isSpaceReference(fk)) return false;
+  final column = _integerColumn(table, fk.columns.single);
   if (column == null) return false;
   return switch (fk.onDelete) {
-    ForeignKeyAction.cascade => true,
-    ForeignKeyAction.setNull => !isSynced && column.isNullable,
-    ForeignKeyAction.restrict || ForeignKeyAction.noAction || null => !isSynced,
+    ForeignKeyAction.cascade ||
+    ForeignKeyAction.restrict ||
+    ForeignKeyAction.noAction ||
+    null => true,
+    ForeignKeyAction.setNull => column.isNullable,
     ForeignKeyAction.setDefault => false,
   };
 }
@@ -765,11 +771,12 @@ void _validateForeignKeyBoundaries(
   throw StateError(
     'Unsupported offline sync foreign keys: ${(violations..sort()).join('; ')}. '
     'Keep related application tables on the same side of the sync boundary or '
-    'remove the relation. Synced relations must use a single column. Only '
-    'an integer spaceId referencing public.offline_sync_spaces.id with '
-    'onUpdate=NoAction may reference sync metadata. Synced tables require '
-    'onDelete=Cascade. Non-synced tables also allow Restrict and NoAction, '
-    'and SetNull when spaceId is nullable.',
+    'remove the relation. Synced relations must use a single column. '
+    'Application tables may reference public.offline_sync_spaces.id through '
+    'a single integer column with onUpdate=NoAction or no update action. '
+    'Synced tables require the spaceId ownership column with onDelete=Cascade. '
+    'Non-synced tables may use any column name with Cascade, Restrict, or '
+    'NoAction, or SetNull if that column is nullable.',
   );
 }
 
