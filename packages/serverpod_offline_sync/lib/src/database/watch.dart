@@ -10,8 +10,7 @@ extension _OfflineSyncDatabaseWatch on OfflineSyncDatabase {
     Include? include,
     Duration? throttle,
     Iterable<Table>? alsoTriggerOnTables,
-  }) async* {
-    await _ensureInitialized();
+  }) {
     final baseInclude = copyInclude(include);
     final dependencies = _watchDependencies(
       table: serializationManager.getTableForType(T)!,
@@ -95,7 +94,7 @@ extension _OfflineSyncDatabaseWatch on OfflineSyncDatabase {
             throttle: throttle,
           );
 
-    yield* stream.map((rows) {
+    final mapped = stream.map((rows) {
       if (_recorder.persistentUserId == null ||
           rows.isEmpty ||
           !_recorder.isCrdtTracked<T>(rows.first.table)) {
@@ -108,6 +107,14 @@ extension _OfflineSyncDatabaseWatch on OfflineSyncDatabase {
       rows.forEach(_stripSpaceId);
       return rows;
     });
+    if (dialect != DatabaseDialect.sqlite) return mapped;
+
+    Stream<List<T>> whenReady() async* {
+      await _readOutsideTransaction(_ensureInitialized);
+      yield* mapped;
+    }
+
+    return whenReady();
   }
 
   String? _watchMembershipQuery() {

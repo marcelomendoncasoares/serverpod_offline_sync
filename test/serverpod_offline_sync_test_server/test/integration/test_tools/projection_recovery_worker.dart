@@ -28,13 +28,17 @@ Future<void> main(List<String> args) async {
   await pool.started;
   try {
     final raw = _WorkerSession(pool);
-    final gate = _CheckpointDatabase(raw.db, checkpoint);
+    final gate = _CheckpointDatabase(delegate: raw.db, checkpoint: checkpoint);
     final session = OfflineSyncDatabaseSession(gate, syncTables: server.syncTables);
     final engine = OfflineSyncEngine(
       syncTables: server.syncTables,
       serializationManager: raw.db.serializationManager,
     );
     final space = UuidValue.fromString(user);
+    if (checkpoint == 'start-on-command') {
+      stdout.writeln('connected');
+      await stdin.first;
+    }
     stdout.writeln('opening');
     switch (operation) {
       case 'read':
@@ -47,7 +51,7 @@ Future<void> main(List<String> args) async {
         });
       case 'capture':
         final capture = await engine.captureChanges(
-          _GatedSession(gate),
+          _WorkerSession.withDatabase(gate),
           checkpointsBySpaceUuid: {space: 0},
         );
         stdout.writeln('captured ${capture.changes.length}');
@@ -60,22 +64,13 @@ Future<void> main(List<String> args) async {
   }
 }
 
-class _GatedSession implements DatabaseSession {
-  _GatedSession(this.db);
-  @override
-  final Database db;
-  @override
-  Transaction? get transaction => null;
-  @override
-  LogQueryFunction? get logQuery => null;
-  @override
-  LogWarningFunction? get logWarning => null;
-}
-
 class _WorkerSession implements DatabaseSession {
   _WorkerSession(DatabasePoolManager pool) {
     db = DatabaseConstructor.create(session: this, poolManager: pool);
   }
+
+  _WorkerSession.withDatabase(this.db);
+
   @override
   late final Database db;
   @override
@@ -87,17 +82,19 @@ class _WorkerSession implements DatabaseSession {
 }
 
 class _CheckpointDatabase extends QueryCountingDatabase {
-  _CheckpointDatabase(super.database, this.checkpoint);
+  _CheckpointDatabase({required Database delegate, required this.checkpoint})
+    : super(delegate);
   final String checkpoint;
+  bool _paused = false;
   final _spaceRepairs = <Transaction>{};
 
   Future<void> _pause(String stage) async {
-    if (stage != checkpoint) return;
+    if (stage != checkpoint || _paused) return;
+    _paused = true;
     stdout.writeln(stage);
     await stdout.flush();
-    // Keep a live event source until the parent kills this process.
-    await stdin.drain<void>();
-    throw StateError('Control pipe closed before termination.');
+    // The parent either releases the transaction or terminates this process.
+    await stdin.first;
   }
 
   @override
@@ -137,7 +134,7 @@ class _CheckpointDatabase extends QueryCountingDatabase {
     final result = await super.transaction((tx) async {
       final value = await body(tx);
       repairing = _spaceRepairs.remove(tx);
-      if (repairing) await _pause('before-space-commit');
+      await _pause(repairing ? 'before-space-commit' : 'before-registry-commit');
       return value;
     }, settings: settings);
     await _pause(repairing ? 'after-space-commit' : 'after-registry-commit');
