@@ -267,8 +267,9 @@ await client.offlineSync.syncOnce(
 ```
 
 On the server, register one callback for every sync session in the startup
-code. It receives the session running the sync, so it can read the committed
-rows or post a message to other users:
+code, before `pod.start()`; configuring it later throws a `StateError`. It
+receives the session running the sync, so it can read the committed rows or post
+a message to other users:
 
 ```dart
 final pod = Serverpod(args);

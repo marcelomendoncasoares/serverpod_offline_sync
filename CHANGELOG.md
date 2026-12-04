@@ -3,9 +3,12 @@
 - feat: BREAKING. Passes one `OfflineSyncMergeEvent` per space and batch to the
   `onMergeSuccess` callback instead of positional arguments. Its type tells
   whether this side received the changes or the peer committed the ones it sent.
-- feat: Adds `pod.configureOfflineSync(onMergeSuccess: (session, event) { ... })`
-  to react to every sync session on the server, including those opened through
-  the module endpoint. A failing callback is logged without failing the sync.
+- feat: BREAKING. Replaces the `onMergeSuccess` argument of the server's
+  `session.offlineSync.sync` with
+  `pod.configureOfflineSync(onMergeSuccess: (session, event) { ... })`, called
+  before `pod.start()`. It reacts to every sync session on the server, including
+  those opened through the module endpoint, and a failing callback is logged
+  without failing the sync.
 - feat: Lets server code call `transactionForUser` and `transactionForSpaces`
   on `session.db`, which Serverpod types as a plain `Database`. These calls and
   `offlineSyncDb` also work in `withServerpod` tests, where `serverpod_test`

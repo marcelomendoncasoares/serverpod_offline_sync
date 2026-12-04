@@ -22,12 +22,14 @@ import '../test_tools/sync_streams.dart';
 /// its session could read while the callback ran.
 typedef _Report = ({OfflineSyncMergeEvent event, List<String> names});
 
-/// Covers the events `pod.configureOfflineSync` and the per-session callbacks
-/// receive through the module endpoint, real clients, and real merges.
+/// Covers the events the callback configured with `pod.configureOfflineSync`
+/// and the client callbacks receive through the module endpoint, real clients,
+/// and real merges.
 ///
 /// Each [withServerpod] group owns its own [Serverpod] and configures its own
-/// callback while the file is loaded, so a callback shared by every pod would
-/// report one group's sessions to the other group.
+/// callback while the file is loaded, before the pod starts, so a callback
+/// shared by every pod would report one group's sessions to the other group.
+/// A test replaces what the callback does through a variable it calls.
 void main() {
   initTestClientSession(withPersistentUser: true);
 
@@ -62,9 +64,12 @@ void main() {
     databaseInterceptor: offlineSyncDatabaseInterceptor,
     (sessionBuilder, _) {
       final rawServerSession = sessionBuilder.build();
+      OfflineSyncServerOnMergeSuccess configured = record;
       final pod = rawServerSession.serverpod
         ..initializeOfflineSync(syncTables: serverSyncTables)
-        ..configureOfflineSync(onMergeSuccess: record)
+        ..configureOfflineSync(
+          onMergeSuccess: (session, event) => configured(session, event),
+        )
         ..authenticationHandler = (session, token) async => AuthenticationInfo(
           token.split(' ').last,
           <Scope>{},
@@ -466,96 +471,6 @@ void main() {
         });
       });
 
-      group('Given a person written on the client and a session callback,', () {
-        late List<OfflineSyncMergeEvent> sessionEvents;
-
-        setUp(() async {
-          sessionEvents = [];
-          await client.Person.db.insertRow(
-            clientSession,
-            client.Person(name: 'client-person'),
-          );
-        });
-
-        Future<Object?> syncWithSessionCallback(
-          OfflineSyncOnMergeSuccess onMergeSuccess,
-        ) async {
-          final clientSync = OfflineSyncEngine(
-            syncTables: clientSyncTables,
-            serializationManager: clientSession.db.serializationManager,
-          );
-          final round = await syncOnceOverStreams(
-            serverSync: rawServerSession.offlineSync,
-            follower: (inbound) => clientSync.sync(
-              clientSession,
-              userId: testCrdtUserId,
-              inbound: inbound,
-              once: true,
-              mode: OfflineSyncPeerMode.follower,
-            ),
-            userUuid: testCrdtUserId,
-            onMergeSuccess: onMergeSuccess,
-            timeout: const Duration(seconds: 5),
-          );
-          return round.serverError;
-        }
-
-        group('when both callbacks succeed,', () {
-          setUp(() async {
-            await syncWithSessionCallback(sessionEvents.add);
-          });
-
-          test('then both callbacks receive the same event.', () {
-            expect(sessionEvents.single, same(reports.single.event));
-          });
-        });
-
-        group('when the session callback throws,', () {
-          late Object? sessionError;
-
-          setUp(() async {
-            sessionError = await syncWithSessionCallback((event) {
-              sessionEvents.add(event);
-              throw StateError('session callback failed');
-            });
-          });
-
-          test('then the sync session completes without an error.', () {
-            expect(sessionError, isNull);
-          });
-
-          test('then the configured callback still receives the event.', () {
-            expect(reports, hasLength(1));
-          });
-        });
-
-        group('when the configured callback throws,', () {
-          late Object? sessionError;
-
-          setUp(() async {
-            pod.configureOfflineSync(
-              onMergeSuccess: (_, _) => throw StateError('configured callback failed'),
-            );
-            addTearDown(() => pod.configureOfflineSync(onMergeSuccess: record));
-            sessionError = await syncWithSessionCallback(sessionEvents.add);
-          });
-
-          test('then the sync session completes without an error.', () {
-            expect(sessionError, isNull);
-          });
-
-          test('then the session callback still receives the event.', () {
-            expect(sessionEvents, hasLength(1));
-          });
-
-          test('then the person stays committed on the server.', () async {
-            final people = await server.Person.db.find(serverSession);
-
-            expect(people.map((person) => person.name), ['client-person']);
-          });
-        });
-      });
-
       group('Given a person written on the client and a configured callback that '
           'throws,', () {
         late List<OfflineSyncMergeEvent> failed;
@@ -570,33 +485,44 @@ void main() {
           logs = _SessionLogCapture();
           sessionLogWriter.add(logs);
           addTearDown(() => sessionLogWriter.remove(logs));
-          pod.configureOfflineSync(
-            onMergeSuccess: (_, event) {
-              failed.add(event);
-              throw StateError('configured callback failed');
-            },
-          );
-          addTearDown(() => pod.configureOfflineSync(onMergeSuccess: record));
+          configured = (_, event) {
+            failed.add(event);
+            throw StateError('configured callback failed');
+          };
+          addTearDown(() => configured = record);
         });
 
-        test(
-          'when the client synchronizes once, '
-          'then the endpoint session logs the failure as an error.',
-          () async {
-            await testClient.offlineSync.syncOnce(clientSession);
+        group('when the client synchronizes once,', () {
+          late Object? syncError;
+
+          setUp(() async {
+            syncError = await testClient.offlineSync
+                .syncOnce(clientSession)
+                .then<Object?>((_) => null, onError: (Object error) => error);
             // A streaming session writes its logs when it closes.
             await _waitFor(() => logs.errors.isNotEmpty);
+          });
 
+          test('then the sync completes without an error.', () {
+            expect(syncError, isNull);
+          });
+
+          test('then the endpoint session logs the failure as an error.', () {
             expect(logs.errors.map((entry) => (entry.message, entry.error)), [
               (
-                'The configured onMergeSuccess callback failed for '
-                    '${failed.single}. The changes stay committed and the sync '
-                    'session continues.',
+                'The onMergeSuccess callback failed for ${failed.single}. The '
+                    'changes stay committed and the sync session continues.',
                 'Bad state: configured callback failed',
               ),
             ]);
-          },
-        );
+          });
+
+          test('then the person stays committed on the server.', () async {
+            final people = await server.Person.db.find(serverSession);
+
+            expect(people.map((person) => person.name), ['client-person']);
+          });
+        });
       });
 
       group('Given a person synchronized to the server and a cascade child the '
@@ -619,16 +545,14 @@ void main() {
             ),
           );
           childReports = [];
-          pod.configureOfflineSync(
-            onMergeSuccess: (session, event) async {
-              final children = await server.RequiredCascadeChild.db.find(session);
-              childReports.add((
-                event: event,
-                children: [for (final child in children) child.name],
-              ));
-            },
-          );
-          addTearDown(() => pod.configureOfflineSync(onMergeSuccess: record));
+          configured = (session, event) async {
+            final children = await server.RequiredCascadeChild.db.find(session);
+            childReports.add((
+              event: event,
+              children: [for (final child in children) child.name],
+            ));
+          };
+          addTearDown(() => configured = record);
         });
 
         group('when the client deletes the person and synchronizes once,', () {
@@ -779,46 +703,48 @@ void main() {
         });
       });
 
-      group('Given a running continuous sync session,', () {
-        late OfflineSyncSubscription subscription;
-        late List<OfflineSyncMergeEvent> reconfigured;
+      group('Given the running pod,', () {
+        group('when the callback is configured again and the client then '
+            'synchronizes a person once,', () {
+          late Object? configureError;
+          late List<OfflineSyncMergeEvent> replacement;
 
-        setUp(() async {
-          reconfigured = [];
-          subscription = testClient.offlineSync.syncContinuously(clientSession);
-          addTearDown(subscription.cancel);
-          // An upload proves the session reached the server before reconfiguring.
-          await client.Person.db.insertRow(
-            clientSession,
-            client.Person(name: 'before-reconfiguring'),
-          );
-          await _waitFor(() => reports.isNotEmpty);
-        });
-
-        group(
-          'when the callback is configured again and the client writes a person,',
-          () {
-            setUp(() async {
+          setUp(() async {
+            replacement = [];
+            try {
               pod.configureOfflineSync(
-                onMergeSuccess: (_, event) => reconfigured.add(event),
+                onMergeSuccess: (_, event) => replacement.add(event),
               );
-              addTearDown(() => pod.configureOfflineSync(onMergeSuccess: record));
-              await client.Person.db.insertRow(
-                clientSession,
-                client.Person(name: 'after-reconfiguring'),
-              );
-              await _waitFor(() => reconfigured.isNotEmpty);
-            });
+              configureError = null;
+            } on Object catch (error) {
+              configureError = error;
+            }
+            await client.Person.db.insertRow(
+              clientSession,
+              client.Person(name: 'client-person'),
+            );
+            await testClient.offlineSync.syncOnce(clientSession);
+          });
 
-            test('then the new callback receives the event.', () {
-              expect(reconfigured.single, isA<OfflineSyncReceivedMerge>());
-            });
+          test('then configuring fails with a StateError.', () {
+            expect(
+              configureError,
+              isA<StateError>().having(
+                (error) => error.message,
+                'message',
+                'Call configureOfflineSync before pod.start().',
+              ),
+            );
+          });
 
-            test('then the replaced callback receives no further event.', () {
-              expect(reports, hasLength(1));
-            });
-          },
-        );
+          test('then the first callback receives the event.', () {
+            expect(reports, hasLength(1));
+          });
+
+          test('then the replacement callback receives nothing.', () {
+            expect(replacement, isEmpty);
+          });
+        });
       });
 
       group('Given the callback of another Serverpod instance,', () {
@@ -1029,7 +955,10 @@ void main() {
     (sessionBuilder, _) {
       final rawServerSession = sessionBuilder.build();
       final syncTables = [server.Unique.t];
-      rawServerSession.serverpod.initializeOfflineSync(syncTables: syncTables);
+      OfflineSyncOnMergeSuccess? onEvent;
+      rawServerSession.serverpod
+        ..initializeOfflineSync(syncTables: syncTables)
+        ..configureOfflineSync(onMergeSuccess: (_, event) => onEvent?.call(event));
 
       group('Given a server session with a batch for two spaces awaiting '
           'acknowledgement and a callback held until released,', () {
@@ -1072,16 +1001,17 @@ void main() {
           }
           events = [];
           release = Completer<void>();
+          onEvent = (event) async {
+            events.add(event);
+            await release.future;
+          };
+          addTearDown(() => onEvent = null);
           input = StreamController<OfflineSyncStreamEvent>();
           frames = StreamIterator(
             rawServerSession.offlineSync.sync(
               userId: userId,
               inbound: input.stream,
               mode: OfflineSyncPeerMode.authoritative,
-              onMergeSuccess: (event) async {
-                events.add(event);
-                await release.future;
-              },
             ),
           );
           addTearDown(() async {
