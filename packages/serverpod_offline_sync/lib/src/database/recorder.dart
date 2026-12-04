@@ -461,18 +461,8 @@ class OfflineSyncDatabaseContext {
 
   /// The default value declared for the given column, if usable.
   @internal
-  Object? defaultValueForColumn(String tableName, String columnName) {
-    final column = columnsByTableAndName[tableName]?[columnName];
-    if (column == null) return null;
-    final defaultValue = column.columnDefault;
-    if (defaultValue == null) return null;
-    if (column.columnType == ColumnType.uuid) {
-      final unquoted = defaultValue.replaceAll("'", '');
-      if (unquoted == 'random' || unquoted == 'random_v7') return null;
-      return UuidValue.withValidation(unquoted);
-    }
-    return defaultValue.replaceAll("'", '');
-  }
+  Object? defaultValueForColumn(String tableName, String columnName) =>
+      columnsByTableAndName[tableName]?[columnName]?.projectionDefault;
 }
 
 /// Persists additional CRDT rows after a mutating ORM operation completes.

@@ -13,6 +13,39 @@ import '../test_tools/serverpod_test_tools.dart';
 void main() {
   initTestClientSession(withPersistentUser: true);
 
+  test(
+    'Given a device and server with different SetDefault fallback towns, '
+    'when the device sends its sync handshake, '
+    'then it rejects the incompatible schema.',
+    () async {
+      final deviceTables = client.Protocol().getTargetTableDefinitions();
+      final company = deviceTables.singleWhere(
+        (t) => t.name == client.Company.t.tableName,
+      );
+      company.columns.singleWhere((c) => c.name == 'townId').columnDefault =
+          "'550e8400-e29b-41d4-a716-446655440001'";
+      final connect = OfflineSyncConnect(
+        localNodeId: const Uuid().v7obj(),
+        syncTablesHash: OfflineSyncEngine.computeSyncTablesHash(
+          client.syncTables,
+          tableDefinitions: deviceTables,
+        ),
+        spaces: [],
+      );
+
+      final handshake = session.db.sync(
+        inbound: Stream.value(connect),
+        mode: OfflineSyncPeerMode.authoritative,
+        once: true,
+      );
+
+      await expectLater(
+        handshake.drain<void>(),
+        throwsA(isA<OfflineSyncTablesHashMismatchException>()),
+      );
+    },
+  );
+
   withServerpod(
     'Given initialized server and client CRDT sessions with matching sync tables,',
     rollbackDatabase: RollbackDatabase.disabled,
