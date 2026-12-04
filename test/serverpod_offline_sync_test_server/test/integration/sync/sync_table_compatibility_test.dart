@@ -1,4 +1,6 @@
 import 'package:serverpod/serverpod.dart';
+import 'package:serverpod_database/serverpod_database.dart'
+    show DatabaseSerializationManager, TableDefinition;
 import 'package:serverpod_offline_sync_client/serverpod_offline_sync_client.dart';
 import 'package:serverpod_offline_sync_server/serverpod_offline_sync_server.dart';
 import 'package:serverpod_offline_sync_test_client/serverpod_offline_sync_test_client.dart'
@@ -22,19 +24,9 @@ void main() {
       late OfflineSyncDatabaseSession clientSession;
       late OfflineSyncDatabaseSession serverSession;
 
-      final serverSyncTables = [
-        server.Address.t,
-        server.Person.t,
-        server.Types.t,
-        server.Unique.t,
-      ];
+      final serverSyncTables = server.syncTables;
 
-      final clientSyncTables = [
-        client.Address.t,
-        client.Person.t,
-        client.Types.t,
-        client.Unique.t,
-      ];
+      final clientSyncTables = client.syncTables;
 
       rawServerSession.serverpod
         ..initializeOfflineSync(syncTables: serverSyncTables)
@@ -94,17 +86,11 @@ void main() {
       late OfflineSyncDatabaseSession clientSession;
       late OfflineSyncDatabaseSession serverSession;
 
-      final serverSyncTables = [
-        server.Address.t,
-        server.Person.t,
-        server.Types.t,
-        server.Unique.t,
-      ];
+      final serverSyncTables = server.syncTables;
 
-      final clientSyncTables = [
-        client.Address.t,
-        client.Person.t,
-      ];
+      final clientSyncTables = client.syncTables
+          .where((t) => t != client.Unique.t)
+          .toList();
 
       rawServerSession.serverpod
         ..initializeOfflineSync(syncTables: serverSyncTables)
@@ -122,6 +108,10 @@ void main() {
         clientSession = OfflineSyncDatabaseSession.wraps(
           testSession,
           syncTables: clientSyncTables,
+          context: OfflineSyncDatabaseContext(
+            syncTables: clientSyncTables,
+            serializationManager: _OlderClientProtocol(),
+          ),
           persistentUserId: testCrdtUserId,
         );
         await clientSession.db.initialize();
@@ -182,4 +172,16 @@ void main() {
 class TestClientAuthKeyProvider implements ClientAuthKeyProvider {
   @override
   Future<String?> get authHeaderValue async => 'Bearer token';
+}
+
+/// The older application has no Unique model or ownership constraint.
+class _OlderClientProtocol extends DatabaseSerializationManager {
+  @override
+  Table? getTableForType(Type type) => client.Protocol().getTableForType(type);
+
+  @override
+  List<TableDefinition> getTargetTableDefinitions() => [
+    for (final table in client.Protocol().getTargetTableDefinitions())
+      if (table.name != client.Unique.t.tableName) table,
+  ];
 }

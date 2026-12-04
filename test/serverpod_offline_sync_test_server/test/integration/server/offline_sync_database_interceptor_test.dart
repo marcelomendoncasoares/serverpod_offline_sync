@@ -6,7 +6,7 @@ import 'package:test/test.dart';
 import '../test_tools/serverpod_test_tools.dart';
 
 void main() {
-  final syncTables = [server.Person.t, server.Address.t];
+  final syncTables = server.syncTables;
 
   withServerpod(
     'Given a Serverpod with CRDT sync initialized,',

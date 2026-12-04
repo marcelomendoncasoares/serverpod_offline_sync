@@ -9,6 +9,75 @@ import '../test_tools/client_session.dart';
 void main() {
   initTestClientSession();
 
+  group('Given a synced table, an ordinary table and package metadata,', () {
+    final synced = _UuidPkTable(tableName: 'domain_record', textColumnName: 'label');
+    final ordinary = _UuidPkTable(tableName: 'local_record', textColumnName: 'label');
+    final domain = synced.toTableDefinition();
+    final local = ordinary.toTableDefinition().copyWith(foreignKeys: []);
+    final owner = domain.foreignKeys.single;
+
+    for (final (child, parent, columns, targets) in [
+      (domain, local.name, ['label'], ['id']),
+      (local, domain.name, ['label'], ['id']),
+      (domain, 'crdt_nodes', ['label'], ['id']),
+      (local, 'offline_sync_spaces', ['spaceId'], ['id']),
+      (domain, domain.name, ['id', 'label'], ['id', 'label']),
+    ]) {
+      test(
+        'when ${child.name}(${columns.join(', ')}) references $parent, '
+        'then initialization identifies the unsupported constraint.',
+        () {
+          final fk = owner.copyWith(
+            constraintName: 'example_fk',
+            columns: columns,
+            referenceTable: parent,
+            referenceColumns: targets,
+          );
+          expect(
+            () => CrdtSchemaRegistry(
+              testSession,
+              syncTables: [synced],
+              tableDefinitions: [
+                for (final t in [domain, local])
+                  t == child ? t.copyWith(foreignKeys: [...t.foreignKeys, fk]) : t,
+              ],
+            ),
+            throwsA(
+              isA<StateError>().having(
+                (e) => e.message,
+                'constraint',
+                contains(
+                  'example_fk: public.${child.name}(${columns.join(', ')}) -> public.$parent(${targets.join(', ')})',
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    }
+
+    test('when a local table references a same-named table in another schema, '
+        'then ordinary foreign keys are accepted.', () {
+      final other = domain.copyWith(schema: 'audit', foreignKeys: []);
+      final fk = owner.copyWith(
+        referenceTable: domain.name,
+        referenceTableSchema: 'audit',
+      );
+      expect(
+        () => CrdtSchemaRegistry(
+          testSession,
+          syncTables: [synced],
+          tableDefinitions: [
+            domain,
+            other,
+            local.copyWith(foreignKeys: [fk]),
+          ],
+        ),
+        returnsNormally,
+      );
+    });
+  });
+
   test(
     'Given a CRDT schema registry with an empty sync table list, '
     'when syncAndGetSchema is called, '
@@ -17,6 +86,7 @@ void main() {
       final (tableRows, columnRows) = await CrdtSchemaRegistry(
         session,
         syncTables: [],
+        tableDefinitions: [],
       ).syncAndGetSchema();
 
       expect(tableRows, isEmpty);
@@ -141,13 +211,13 @@ void main() {
     () async {
       final (tableRows, _) = await CrdtSchemaRegistry(
         session,
-        syncTables: [Address.t, Person.t],
+        syncTables: testSyncTables,
       ).syncAndGetSchema();
 
-      expect(tableRows.map((table) => table.name).toSet(), {
-        Address.t.tableName,
-        Person.t.tableName,
-      });
+      expect(
+        tableRows.map((t) => t.name),
+        unorderedEquals(testSyncTables.map((t) => t.tableName)),
+      );
     },
   );
 
@@ -187,15 +257,18 @@ void main() {
 
       final (tableRows, _) = await CrdtSchemaRegistry(
         session,
-        syncTables: [Town.t, City.t, Person.t],
-        tableDefinitions: [fkOnlyDefinition, cityDefinition, personDefinition],
+        syncTables: testSyncTables,
+        tableDefinitions: _withOverrides([
+          fkOnlyDefinition,
+          cityDefinition,
+          personDefinition,
+        ]),
       ).syncAndGetSchema();
 
-      expect(tableRows.map((table) => table.name).toSet(), {
-        Town.t.tableName,
-        City.t.tableName,
-        Person.t.tableName,
-      });
+      expect(
+        tableRows.map((t) => t.name),
+        unorderedEquals(testSyncTables.map((t) => t.tableName)),
+      );
     },
   );
 
@@ -206,7 +279,7 @@ void main() {
     () async {
       final offlineSyncSession = OfflineSyncDatabaseSession.wraps(
         testSession,
-        syncTables: [UniqueDiscriminator.t],
+        syncTables: testSyncTables,
       );
 
       await expectLater(offlineSyncSession.db.initialize(), completes);
@@ -220,10 +293,13 @@ void main() {
     () async {
       final (tableRows, _) = await CrdtSchemaRegistry(
         session,
-        syncTables: [Person.t],
+        syncTables: testSyncTables,
       ).syncAndGetSchema();
 
-      expect(tableRows.map((t) => t.name).toSet(), {Person.t.tableName});
+      expect(
+        tableRows.map((t) => t.name),
+        unorderedEquals(testSyncTables.map((t) => t.tableName)),
+      );
     },
   );
 
@@ -314,8 +390,11 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: [Address.t, Person.t],
-          tableDefinitions: [requiredForeignKeyDefinition, personDefinition],
+          syncTables: testSyncTables,
+          tableDefinitions: _withOverrides([
+            requiredForeignKeyDefinition,
+            personDefinition,
+          ]),
         ),
         throwsA(
           isA<StateError>().having(
@@ -373,12 +452,12 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: [Town.t, City.t, Person.t],
-          tableDefinitions: [
+          syncTables: testSyncTables,
+          tableDefinitions: _withOverrides([
             requiredForeignKeyDefinition,
             cityDefinition,
             personDefinition,
-          ],
+          ]),
         ),
         throwsA(
           isA<StateError>().having(
@@ -427,8 +506,8 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: [Address.t, Person.t],
-          tableDefinitions: [mixedUniqueDefinition, personDefinition],
+          syncTables: testSyncTables,
+          tableDefinitions: _withOverrides([mixedUniqueDefinition, personDefinition]),
         ),
         throwsA(
           isA<StateError>().having(
@@ -513,8 +592,8 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: [Person.t],
-          tableDefinitions: [noSpaceRelationDefinition],
+          syncTables: testSyncTables,
+          tableDefinitions: _withOverrides([noSpaceRelationDefinition]),
         ),
         throwsA(
           isA<StateError>().having(
@@ -549,8 +628,8 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: [Person.t],
-          tableDefinitions: [wrongActionDefinition],
+          syncTables: testSyncTables,
+          tableDefinitions: _withOverrides([wrongActionDefinition]),
         ),
         throwsA(
           isA<StateError>().having(
@@ -585,8 +664,8 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: [Person.t],
-          tableDefinitions: [nonDeferredSpaceDefinition],
+          syncTables: testSyncTables,
+          tableDefinitions: _withOverrides([nonDeferredSpaceDefinition]),
         ),
         returnsNormally,
       );
@@ -613,8 +692,8 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: [RequiredNoActionChild.t],
-          tableDefinitions: [nonDeferredDefinition],
+          syncTables: testSyncTables,
+          tableDefinitions: _withOverrides([nonDeferredDefinition]),
         ),
         throwsA(
           isA<StateError>().having(
@@ -652,8 +731,8 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: [RequiredNoActionChild.t],
-          tableDefinitions: [immediateDefinition],
+          syncTables: testSyncTables,
+          tableDefinitions: _withOverrides([immediateDefinition]),
         ),
         throwsA(
           isA<StateError>().having(
@@ -687,8 +766,8 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: [Person.t],
-          tableDefinitions: [nonDeferredNullableDefinition],
+          syncTables: testSyncTables,
+          tableDefinitions: _withOverrides([nonDeferredNullableDefinition]),
         ),
         returnsNormally,
       );
@@ -715,8 +794,8 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: [Person.t],
-          tableDefinitions: [restrictDefinition],
+          syncTables: testSyncTables,
+          tableDefinitions: _withOverrides([restrictDefinition]),
         ),
         throwsA(
           isA<StateError>().having(
@@ -753,8 +832,8 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: [Person.t],
-          tableDefinitions: [restrictSpaceDefinition],
+          syncTables: testSyncTables,
+          tableDefinitions: _withOverrides([restrictSpaceDefinition]),
         ),
         throwsA(isA<StateError>()),
       );
@@ -769,6 +848,7 @@ void main() {
       final (_, columnRows) = await CrdtSchemaRegistry(
         session,
         syncTables: [Unique.t],
+        tableDefinitions: [_uniqueDefinition],
       ).syncAndGetSchema();
 
       final nameColumn = columnRows.singleWhere((column) => column.name == 'name');
@@ -785,7 +865,11 @@ void main() {
       late CrdtSchemaColumn registeredName;
 
       setUp(() async {
-        registry = CrdtSchemaRegistry(session, syncTables: [Unique.t]);
+        registry = CrdtSchemaRegistry(
+          session,
+          syncTables: [Unique.t],
+          tableDefinitions: [_uniqueDefinition],
+        );
         final (_, columns) = await registry.syncAndGetSchema();
         registeredName = columns.singleWhere((column) => column.name == 'name');
       });
@@ -880,6 +964,7 @@ void main() {
         final (_, columns) = await CrdtSchemaRegistry(
           session,
           syncTables: [Unique.t],
+          tableDefinitions: [_uniqueDefinition],
         ).syncAndGetSchema();
         registeredName = columns.singleWhere((column) => column.name == 'name');
         nullableNameDefinition = _uniqueNameDefinition(
@@ -920,6 +1005,7 @@ void main() {
         final (tables, columns) = await CrdtSchemaRegistry(
           session,
           syncTables: [Unique.t],
+          tableDefinitions: [_uniqueDefinition],
         ).syncAndGetSchema();
         registeredName = columns.singleWhere((column) => column.name == 'name');
         await _insertFieldMetadata(column: registeredName, table: tables.single);
@@ -960,6 +1046,7 @@ void main() {
         final (tables, columns) = await CrdtSchemaRegistry(
           session,
           syncTables: [Unique.t],
+          tableDefinitions: [_uniqueDefinition],
         ).syncAndGetSchema();
         registeredName = columns.singleWhere((column) => column.name == 'name');
         await _insertAttemptedValue(
@@ -1316,4 +1403,16 @@ Future<void> _insertAttemptedValue({
       projectionReason: reason,
     ),
   );
+}
+
+TableDefinition get _uniqueDefinition => testSession.db.serializationManager
+    .getTargetTableDefinitions()
+    .singleWhere((t) => t.name == Unique.t.tableName);
+
+List<TableDefinition> _withOverrides(List<TableDefinition> overrides) {
+  final byName = {for (final t in overrides) t.name: t};
+  return [
+    for (final table in testSession.db.serializationManager.getTargetTableDefinitions())
+      byName[table.name] ?? table,
+  ];
 }

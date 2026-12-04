@@ -21,19 +21,9 @@ import '../test_tools/sync_streams.dart';
 void main() {
   initTestClientSession(withPersistentUser: true);
 
-  final clientSyncTables = [
-    client.Address.t,
-    client.Person.t,
-    client.Types.t,
-    client.Unique.t,
-  ];
+  final clientSyncTables = client.syncTables;
 
-  final serverSyncTables = [
-    server.Address.t,
-    server.Person.t,
-    server.Types.t,
-    server.Unique.t,
-  ];
+  final serverSyncTables = server.syncTables;
 
   late OfflineSyncDatabaseSession serverSession;
   late OfflineSyncDatabaseSession clientSession;

@@ -80,7 +80,7 @@ void main() {
       node.session,
       UniqueNullable(id: loser, value: value),
       space: space,
-      tables: [UniqueNullable.t],
+      tables: testSyncTables,
     );
     return (winner, loser);
   }

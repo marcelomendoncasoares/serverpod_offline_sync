@@ -107,7 +107,7 @@ void main() {
     late SyncNode receiver;
 
     setUp(() async {
-      final syncTables = [SharedChild.t, SharedParent.t];
+      final syncTables = testSyncTables;
       author = await syncNode(testSession, syncTables);
       receiver = await syncNode(
         await createAdditionalTestSession(),
@@ -163,7 +163,7 @@ void main() {
     late SyncNode receiver;
 
     setUp(() async {
-      final syncTables = [SharedChild.t, SharedParent.t];
+      final syncTables = testSyncTables;
       author = await syncNode(testSession, syncTables);
       receiver = await syncNode(
         await createAdditionalTestSession(),

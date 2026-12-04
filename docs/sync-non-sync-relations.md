@@ -1,6 +1,6 @@
 # Sync and non-sync foreign key boundaries
 
-Status: proposal for a separate implementation issue.
+Initialization validates the full generated schema against the configured sync tables. Reference-data provisioning remains a proposal.
 
 ## Summary
 

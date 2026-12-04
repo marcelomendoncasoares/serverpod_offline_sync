@@ -9,7 +9,7 @@ import '../test_tools/serverpod_test_tools.dart';
 const _channel = 'serverpod_offline_sync.commitHints';
 
 void main() {
-  final syncTables = [server.Person.t];
+  final syncTables = server.syncTables;
 
   /// Commits one synchronized row in [user]'s personal space through the
   /// database the server's interceptor gives its sessions.

@@ -19,23 +19,9 @@ import '../test_tools/stderr_capture.dart';
 void main() {
   initTestClientSession(withPersistentUser: true);
 
-  final clientSyncTables = [
-    client.Address.t,
-    client.Person.t,
-    client.Types.t,
-    client.Unique.t,
-    shared.SharedParent.t,
-    shared.SharedChild.t,
-  ];
+  final clientSyncTables = client.syncTables;
 
-  final serverSyncTables = [
-    server.Address.t,
-    server.Person.t,
-    server.Types.t,
-    server.Unique.t,
-    shared.SharedParent.t,
-    shared.SharedChild.t,
-  ];
+  final serverSyncTables = server.syncTables;
 
   late client.Client testClient;
   late OfflineSyncDatabaseSession serverSession;

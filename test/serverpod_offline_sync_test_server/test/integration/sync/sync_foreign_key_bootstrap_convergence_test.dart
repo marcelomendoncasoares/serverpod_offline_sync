@@ -8,7 +8,7 @@ import '../test_tools/sync_topology.dart';
 void main() {
   initTestClientSession();
 
-  final syncTables = [Address.t, City.t, Person.t, Town.t];
+  final syncTables = testSyncTables;
 
   Future<String> render(SyncNode node) async {
     final persons = await Person.db.find(

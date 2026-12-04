@@ -2003,19 +2003,14 @@ class Protocol extends _isd.DatabaseSerializationManager
           isNullable: false,
           dartType: 'int',
         ),
-      ],
-      foreignKeys: [
-        _isd.ForeignKeyDefinition(
-          constraintName: 'unique_no_release_fk_0',
-          columns: ['spaceId'],
-          referenceTable: 'offline_sync_spaces',
-          referenceTableSchema: 'public',
-          referenceColumns: ['id'],
-          onUpdate: _isd.ForeignKeyAction.noAction,
-          onDelete: _isd.ForeignKeyAction.cascade,
-          matchType: null,
+        _isd.ColumnDefinition(
+          name: 'value',
+          columnType: _isd.ColumnType.uuid,
+          isNullable: true,
+          dartType: 'UuidValue?',
         ),
       ],
+      foreignKeys: [],
       indexes: [
         _isd.IndexDefinition(
           indexName: 'unique_no_release__spaceId__categoryId__unique_idx',
@@ -2028,6 +2023,23 @@ class Protocol extends _isd.DatabaseSerializationManager
             _isd.IndexElementDefinition(
               type: _isd.IndexElementDefinitionType.column,
               definition: 'categoryId',
+            ),
+          ],
+          type: 'btree',
+          isUnique: true,
+          isPrimary: false,
+        ),
+        _isd.IndexDefinition(
+          indexName: 'unique_no_release__spaceId__value__unique_idx',
+          tableSpace: null,
+          elements: [
+            _isd.IndexElementDefinition(
+              type: _isd.IndexElementDefinitionType.column,
+              definition: 'spaceId',
+            ),
+            _isd.IndexElementDefinition(
+              type: _isd.IndexElementDefinitionType.column,
+              definition: 'value',
             ),
           ],
           type: 'btree',

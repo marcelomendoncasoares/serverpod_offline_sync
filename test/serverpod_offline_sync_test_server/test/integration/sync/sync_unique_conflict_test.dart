@@ -13,8 +13,8 @@ import '../test_tools/serverpod_test_tools.dart';
 void main() {
   initTestClientSession(withPersistentUser: true);
 
-  final clientSyncTables = [client.Unique.t];
-  final serverSyncTables = [server.Unique.t];
+  final clientSyncTables = client.syncTables;
+  final serverSyncTables = server.syncTables;
 
   late client.Client syncHttpClient;
   late OfflineSyncDatabaseSession serverSession;

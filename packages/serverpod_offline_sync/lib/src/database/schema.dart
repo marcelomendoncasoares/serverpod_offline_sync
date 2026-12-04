@@ -1,4 +1,4 @@
-import 'package:serverpod_database/serverpod_database.dart';
+import 'package:serverpod_database/serverpod_database.dart' hide Protocol;
 import 'package:uuid/uuid.dart';
 
 import '../generated/protocol.dart';
@@ -60,11 +60,13 @@ class CrdtSchemaRegistry {
       );
     }
 
+    final definitions =
+        tableDefinitions ??
+        _session.db.serializationManager.getTargetTableDefinitions();
     _tableDefinitionsByName = {
-      for (final tableDefinition
-          in tableDefinitions ??
-              _session.db.serializationManager.getTargetTableDefinitions())
-        tableDefinition.name: tableDefinition,
+      for (final table in definitions)
+        (table.schema == 'public' ? table.name : '${table.schema}.${table.name}'):
+            table,
     };
     final tablesMissingDefinitions = [
       for (final table in syncTables)
@@ -145,6 +147,8 @@ class CrdtSchemaRegistry {
         '$_spaceIdFieldHelp',
       );
     }
+
+    _validateForeignKeyBoundaries(syncTables, definitions);
 
     final nonDeferredForeignKeys = _nonDeferredForeignKeyViolations(
       syncTables,
@@ -670,17 +674,65 @@ List<String> _missingCrdtSpaceRelations(
 }
 
 bool _hasCrdtSpaceRelation(TableDefinition tableDefinition) {
-  return tableDefinition.foreignKeys.any(
-    (fk) => _isCrdtSpaceForeignKey(fk) && fk.onDelete == ForeignKeyAction.cascade,
-  );
+  return tableDefinition.columns.any(
+        (column) =>
+            column.name == 'spaceId' &&
+            column.isNullable &&
+            (column.columnType == ColumnType.bigint ||
+                column.columnType == ColumnType.integer),
+      ) &&
+      tableDefinition.foreignKeys.any(_isCrdtSpaceForeignKey);
 }
 
 bool _isCrdtSpaceForeignKey(ForeignKeyDefinition fk) {
   return fk.columns.length == 1 &&
       fk.columns.single == 'spaceId' &&
+      fk.referenceTableSchema == 'public' &&
       fk.referenceTable == 'offline_sync_spaces' &&
       fk.referenceColumns.length == 1 &&
-      fk.referenceColumns.single == 'id';
+      fk.referenceColumns.single == 'id' &&
+      fk.onDelete == ForeignKeyAction.cascade &&
+      (fk.onUpdate == null || fk.onUpdate == ForeignKeyAction.noAction);
+}
+
+/// Metadata identities come from the module's generated schema, including
+/// when a caller supplies only its own domain definitions.
+final _metadataTables = {
+  for (final t in Protocol.targetTableDefinitions) (t.schema, t.name),
+};
+
+void _validateForeignKeyBoundaries(
+  List<Table> syncTables,
+  Iterable<TableDefinition> definitions,
+) {
+  final synced = {
+    for (final t in syncTables) (t.schema ?? 'public', t.unqualifiedTableName),
+  };
+  final violations = <String>[];
+  for (final table in definitions) {
+    final child = (table.schema, table.name);
+    for (final fk in table.foreignKeys) {
+      final parent = (fk.referenceTableSchema, fk.referenceTable);
+      if (synced.contains(child) && _isCrdtSpaceForeignKey(fk)) continue;
+      if (_metadataTables.contains(child) == _metadataTables.contains(parent) &&
+          synced.contains(child) == synced.contains(parent) &&
+          (!synced.contains(child) ||
+              (fk.columns.length == 1 && fk.referenceColumns.length == 1))) {
+        continue;
+      }
+      violations.add(
+        '${fk.constraintName}: ${table.schema}.${table.name}(${fk.columns.join(', ')}) '
+        '-> ${fk.referenceTableSchema}.${fk.referenceTable}(${fk.referenceColumns.join(', ')})',
+      );
+    }
+  }
+  if (violations.isEmpty) return;
+  throw StateError(
+    'Unsupported offline sync foreign keys: ${(violations..sort()).join('; ')}. '
+    'Keep related application tables on the same side of the sync boundary or '
+    'remove the relation. Synced relations must use a single column. Only '
+    'the reserved spaceId ownership relation may reference sync metadata.',
+  );
 }
 
 List<String> _nonDeferredForeignKeyViolations(

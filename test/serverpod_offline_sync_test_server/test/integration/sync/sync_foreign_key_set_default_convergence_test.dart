@@ -19,7 +19,7 @@ void main() {
 
   // Town references city and person, and person references organization,
   // company and city, so the subset is only closed with all five tables.
-  final syncTables = [City.t, Organization.t, Person.t, Town.t, Company.t];
+  final syncTables = testSyncTables;
 
   /// The `company.townId` column default from `company.spy.yaml`.
   const defaultTownId = UuidValue.raw('550e8400-e29b-41d4-a716-446655440000');

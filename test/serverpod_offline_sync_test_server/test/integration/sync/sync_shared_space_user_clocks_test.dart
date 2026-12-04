@@ -17,8 +17,8 @@ import '../test_tools/sync_streams.dart';
 void main() {
   initTestClientSession(createSessionPerTest: false);
 
-  final clientSyncTables = [client.Address.t, client.Person.t];
-  final serverSyncTables = [server.Address.t, server.Person.t];
+  final clientSyncTables = client.syncTables;
+  final serverSyncTables = server.syncTables;
 
   withServerpod(
     '[Shared space user clocks]',

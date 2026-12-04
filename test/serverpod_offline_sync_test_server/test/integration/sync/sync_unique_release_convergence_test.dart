@@ -21,7 +21,7 @@ import '../test_tools/sync_topology.dart';
 void main() {
   initTestClientSession();
 
-  final syncTables = [Unique.t];
+  final syncTables = testSyncTables;
 
   Future<Unique> claim(SyncNode owner, String name) async {
     final row = Unique(id: const Uuid().v7obj(), name: name);
