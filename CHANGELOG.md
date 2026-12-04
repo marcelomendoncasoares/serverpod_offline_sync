@@ -3,7 +3,9 @@
 - fix: Rejects sync when peers use different fallback UUIDs for an
   `onDelete=SetDefault` relation. Projects with these relations must upgrade
   the server and clients together because older releases omit the fallback
-  from the sync schema hash.
+  from the sync schema hash. Apply the module migration on the server and
+  clients. On first open, each existing space rebuilds its stored projection
+  before syncing. Later opens rebuild spaces whose schema has changed.
 - fix: Keeps `includeHiddenRows` queries and watches inside the user's spaces.
   They returned the rows of every space in the database: other users' rows in a
   server `transactionForUser`, and the rows of spaces the user lost access to on

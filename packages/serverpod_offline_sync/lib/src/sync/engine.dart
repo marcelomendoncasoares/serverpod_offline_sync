@@ -114,10 +114,7 @@ class OfflineSyncEngine {
   };
 
   /// The deterministic hash representing the current synchronized schema.
-  late final String currentSyncTablesHash = computeSyncTablesHash(
-    _syncTables,
-    tableDefinitions: _serializationManager.getTargetTableDefinitions(),
-  );
+  String get currentSyncTablesHash => _databaseContext.syncTablesHash;
 
   /// Computes a deterministic fixed-size hash of the synchronized schema.
   ///
