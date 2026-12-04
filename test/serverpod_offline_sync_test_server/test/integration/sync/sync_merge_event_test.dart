@@ -160,6 +160,46 @@ void main() {
             expect(reports.single.names, ['client-person']);
           });
         });
+
+        group(
+          'when the callback is configured again on the running pod and the client synchronizes once,',
+          () {
+            late Object? configureError;
+            late List<OfflineSyncMergeEvent> replacement;
+
+            setUp(() async {
+              replacement = [];
+              try {
+                pod.configureOfflineSync(
+                  onMergeSuccess: (_, event) => replacement.add(event),
+                );
+                configureError = null;
+              } on Object catch (error) {
+                configureError = error;
+              }
+              await testClient.offlineSync.syncOnce(clientSession);
+            });
+
+            test('then configuring fails with a StateError.', () {
+              expect(
+                configureError,
+                isA<StateError>().having(
+                  (error) => error.message,
+                  'message',
+                  'Call configureOfflineSync before pod.start().',
+                ),
+              );
+            });
+
+            test('then the first callback receives the event.', () {
+              expect(reports, hasLength(1));
+            });
+
+            test('then the replacement callback receives nothing.', () {
+              expect(replacement, isEmpty);
+            });
+          },
+        );
       });
 
       group('Given a person written on the server only,', () {
@@ -283,45 +323,47 @@ void main() {
         );
       });
 
-      group('Given a person written on the server only and a client callback that '
-          'throws,', () {
-        late Object? syncError;
+      group(
+        'Given a person written on the server only and a client callback that throws,',
+        () {
+          late Object? syncError;
 
-        setUp(() async {
-          await serverSession.db.transactionForUser(
-            testCrdtUserId,
-            (tx) => server.Person.db.insertRow(
-              serverSession,
-              server.Person(name: 'server-person'),
-              transaction: tx,
-            ),
-          );
-        });
-
-        group('when the client synchronizes once,', () {
           setUp(() async {
-            syncError = null;
-            try {
-              await testClient.offlineSync.syncOnce(
-                clientSession,
-                onMergeSuccess: (_) => throw StateError('client callback failed'),
-              );
-            } on Object catch (error) {
-              syncError = error;
-            }
+            await serverSession.db.transactionForUser(
+              testCrdtUserId,
+              (tx) => server.Person.db.insertRow(
+                serverSession,
+                server.Person(name: 'server-person'),
+                transaction: tx,
+              ),
+            );
           });
 
-          test('then the sync fails with the callback error.', () {
-            expect(syncError, isA<StateError>());
-          });
+          group('when the client synchronizes once,', () {
+            setUp(() async {
+              syncError = null;
+              try {
+                await testClient.offlineSync.syncOnce(
+                  clientSession,
+                  onMergeSuccess: (_) => throw StateError('client callback failed'),
+                );
+              } on Object catch (error) {
+                syncError = error;
+              }
+            });
 
-          test('then the downloaded person stays committed on the client.', () async {
-            final people = await client.Person.db.find(clientSession);
+            test('then the sync fails with the callback error.', () {
+              expect(syncError, isA<StateError>());
+            });
 
-            expect(people.map((person) => person.name), ['server-person']);
+            test('then the downloaded person stays committed on the client.', () async {
+              final people = await client.Person.db.find(clientSession);
+
+              expect(people.map((person) => person.name), ['server-person']);
+            });
           });
-        });
-      });
+        },
+      );
 
       group('Given a person written in the personal space and another in a shared '
           'space, and a client callback that throws,', () {
@@ -390,201 +432,208 @@ void main() {
         });
       });
 
-      group('Given a stale client with a personal write and a write in a space the '
-          'server grants as readOnly,', () {
-        late UuidValue sharedSpaceId;
-        late List<CrdtMergeChange> changes;
-        late OfflineSyncEngine clientSync;
-
-        setUp(() async {
-          sharedSpaceId = await rawServerSession.offlineSync.spaces.create(
-            grants: {testCrdtUserId: OfflineSyncSpaceRole.readOnly},
-          );
-          await _upsertSpaceMembership(
-            clientSession,
-            userUuid: testCrdtUserId,
-            spaceUuid: sharedSpaceId,
-          );
-          await clientSession.db.transactionForUser(
-            testCrdtUserId,
-            (tx) => client.Person.db.insertRow(
-              clientSession,
-              client.Person(name: 'personal-write'),
-              transaction: tx,
-            ),
-          );
-          await clientSession.db.transactionForUser(
-            testCrdtUserId,
-            (tx) => client.Person.db.insertRow(
-              clientSession,
-              client.Person(name: 'rejected-shared-write'),
-              transaction: tx,
-            ),
-            spaceId: sharedSpaceId,
-          );
-
-          clientSync = OfflineSyncEngine(
-            syncTables: clientSyncTables,
-            serializationManager: clientSession.db.serializationManager,
-          );
-          final pending = await clientSync
-              .collectPendingChanges(
-                clientSession,
-                checkpointsBySpaceUuid: {testCrdtUserId: 0, sharedSpaceId: 0},
-              )
-              .toList();
-          // Personal changes first, so the server merges the authorized space
-          // before it rejects the other one.
-          changes = [
-            ...pending.where((change) => change.uuidSpaceId == testCrdtUserId),
-            ...pending.where((change) => change.uuidSpaceId == sharedSpaceId),
-          ];
-        });
-
-        group('when the batch reaches the server in a sync session,', () {
-          late Object? sessionError;
+      group(
+        'Given a stale client with a personal write and a write in a space the server grants as readOnly,',
+        () {
+          late UuidValue sharedSpaceId;
+          late List<CrdtMergeChange> changes;
+          late OfflineSyncEngine clientSync;
 
           setUp(() async {
-            reports.clear();
-            sessionError = (await syncOnceOverStreams(
-              serverSync: rawServerSession.offlineSync,
-              follower: (inbound) => clientSync.sync(
-                clientSession,
-                userId: testCrdtUserId,
-                inbound: inbound,
-                once: true,
-                mode: OfflineSyncPeerMode.follower,
-              ),
+            sharedSpaceId = await rawServerSession.offlineSync.spaces.create(
+              grants: {testCrdtUserId: OfflineSyncSpaceRole.readOnly},
+            );
+            await _upsertSpaceMembership(
+              clientSession,
               userUuid: testCrdtUserId,
-              splice: changes,
-              timeout: const Duration(seconds: 5),
-            )).serverError;
-          });
-
-          test('then the sync session fails with an integrity violation.', () {
-            expect(sessionError, isA<OfflineSyncIntegrityViolationException>());
-          });
-
-          test('then the server reports only the committed personal space.', () {
-            expect(reports.map((report) => report.event.spaceUuid), [testCrdtUserId]);
-          });
-        });
-      });
-
-      group('Given a person written on the client and a configured callback that '
-          'throws,', () {
-        late List<OfflineSyncMergeEvent> failed;
-        late _SessionLogCapture logs;
-
-        setUp(() async {
-          await client.Person.db.insertRow(
-            clientSession,
-            client.Person(name: 'client-person'),
-          );
-          failed = [];
-          logs = _SessionLogCapture();
-          sessionLogWriter.add(logs);
-          addTearDown(() => sessionLogWriter.remove(logs));
-          configured = (_, event) {
-            failed.add(event);
-            throw StateError('configured callback failed');
-          };
-          addTearDown(() => configured = record);
-        });
-
-        group('when the client synchronizes once,', () {
-          late Object? syncError;
-
-          setUp(() async {
-            syncError = await testClient.offlineSync
-                .syncOnce(clientSession)
-                .then<Object?>((_) => null, onError: (Object error) => error);
-            // A streaming session writes its logs when it closes.
-            await _waitFor(() => logs.errors.isNotEmpty);
-          });
-
-          test('then the sync completes without an error.', () {
-            expect(syncError, isNull);
-          });
-
-          test('then the endpoint session logs the failure as an error.', () {
-            expect(logs.errors.map((entry) => (entry.message, entry.error)), [
-              (
-                'The onMergeSuccess callback failed for ${failed.single}. The '
-                    'changes stay committed and the sync session continues.',
-                'Bad state: configured callback failed',
+              spaceUuid: sharedSpaceId,
+            );
+            await clientSession.db.transactionForUser(
+              testCrdtUserId,
+              (tx) => client.Person.db.insertRow(
+                clientSession,
+                client.Person(name: 'personal-write'),
+                transaction: tx,
               ),
-            ]);
-          });
-
-          test('then the person stays committed on the server.', () async {
-            final people = await server.Person.db.find(serverSession);
-
-            expect(people.map((person) => person.name), ['client-person']);
-          });
-        });
-      });
-
-      group('Given a person synchronized to the server and a cascade child the '
-          'server then added to it,', () {
-        late client.Person person;
-        late List<({OfflineSyncMergeEvent event, List<String> children})> childReports;
-
-        setUp(() async {
-          person = await client.Person.db.insertRow(
-            clientSession,
-            client.Person(name: 'parent'),
-          );
-          await testClient.offlineSync.syncOnce(clientSession);
-          await serverSession.db.transactionForUser(
-            testCrdtUserId,
-            (tx) => server.RequiredCascadeChild.db.insertRow(
-              serverSession,
-              server.RequiredCascadeChild(name: 'server-child', parentId: person.id!),
-              transaction: tx,
-            ),
-          );
-          childReports = [];
-          configured = (session, event) async {
-            final children = await server.RequiredCascadeChild.db.find(session);
-            childReports.add((
-              event: event,
-              children: [for (final child in children) child.name],
-            ));
-          };
-          addTearDown(() => configured = record);
-        });
-
-        group('when the client deletes the person and synchronizes once,', () {
-          setUp(() async {
-            await client.Person.db.deleteRow(clientSession, person);
-            await testClient.offlineSync.syncOnce(clientSession);
-          });
-
-          test(
-            'then the received event lists the cascade child table as affected.',
-            () {
-              final received = childReports
-                  .map((report) => report.event)
-                  .whereType<OfflineSyncReceivedMerge>()
-                  .single;
-
-              expect(
-                received.affectedTables,
-                contains(server.RequiredCascadeChild.t.tableName),
-              );
-            },
-          );
-
-          test('then the callback no longer sees the cascade child.', () {
-            final report = childReports.singleWhere(
-              (report) => report.event is OfflineSyncReceivedMerge,
+            );
+            await clientSession.db.transactionForUser(
+              testCrdtUserId,
+              (tx) => client.Person.db.insertRow(
+                clientSession,
+                client.Person(name: 'rejected-shared-write'),
+                transaction: tx,
+              ),
+              spaceId: sharedSpaceId,
             );
 
-            expect(report.children, isEmpty);
+            clientSync = OfflineSyncEngine(
+              syncTables: clientSyncTables,
+              serializationManager: clientSession.db.serializationManager,
+            );
+            final pending = await clientSync
+                .collectPendingChanges(
+                  clientSession,
+                  checkpointsBySpaceUuid: {testCrdtUserId: 0, sharedSpaceId: 0},
+                )
+                .toList();
+            // Personal changes first, so the server merges the authorized space
+            // before it rejects the other one.
+            changes = [
+              ...pending.where((change) => change.uuidSpaceId == testCrdtUserId),
+              ...pending.where((change) => change.uuidSpaceId == sharedSpaceId),
+            ];
           });
-        });
-      });
+
+          group('when the batch reaches the server in a sync session,', () {
+            late Object? sessionError;
+
+            setUp(() async {
+              reports.clear();
+              sessionError = (await syncOnceOverStreams(
+                serverSync: rawServerSession.offlineSync,
+                follower: (inbound) => clientSync.sync(
+                  clientSession,
+                  userId: testCrdtUserId,
+                  inbound: inbound,
+                  once: true,
+                  mode: OfflineSyncPeerMode.follower,
+                ),
+                userUuid: testCrdtUserId,
+                splice: changes,
+                timeout: const Duration(seconds: 5),
+              )).serverError;
+            });
+
+            test('then the sync session fails with an integrity violation.', () {
+              expect(sessionError, isA<OfflineSyncIntegrityViolationException>());
+            });
+
+            test('then the server reports only the committed personal space.', () {
+              expect(reports.map((report) => report.event.spaceUuid), [testCrdtUserId]);
+            });
+          });
+        },
+      );
+
+      group(
+        'Given a person written on the client and a configured callback that throws,',
+        () {
+          late List<OfflineSyncMergeEvent> failed;
+          late _SessionLogCapture logs;
+
+          setUp(() async {
+            await client.Person.db.insertRow(
+              clientSession,
+              client.Person(name: 'client-person'),
+            );
+            failed = [];
+            logs = _SessionLogCapture();
+            sessionLogWriter.add(logs);
+            addTearDown(() => sessionLogWriter.remove(logs));
+            configured = (_, event) {
+              failed.add(event);
+              throw StateError('configured callback failed');
+            };
+            addTearDown(() => configured = record);
+          });
+
+          group('when the client synchronizes once,', () {
+            late Object? syncError;
+
+            setUp(() async {
+              syncError = await testClient.offlineSync
+                  .syncOnce(clientSession)
+                  .then<Object?>((_) => null, onError: (Object error) => error);
+              // A streaming session writes its logs when it closes.
+              await _waitFor(() => logs.errors.isNotEmpty);
+            });
+
+            test('then the sync completes without an error.', () {
+              expect(syncError, isNull);
+            });
+
+            test('then the endpoint session logs the failure as an error.', () {
+              expect(logs.errors.map((entry) => (entry.message, entry.error)), [
+                (
+                  'The onMergeSuccess callback failed for ${failed.single}. The '
+                      'changes stay committed and the sync session continues.',
+                  'Bad state: configured callback failed',
+                ),
+              ]);
+            });
+
+            test('then the person stays committed on the server.', () async {
+              final people = await server.Person.db.find(serverSession);
+
+              expect(people.map((person) => person.name), ['client-person']);
+            });
+          });
+        },
+      );
+
+      group(
+        'Given a person synchronized to the server and a cascade child the server then added to it,',
+        () {
+          late client.Person person;
+          late List<({OfflineSyncMergeEvent event, List<String> children})>
+          childReports;
+
+          setUp(() async {
+            person = await client.Person.db.insertRow(
+              clientSession,
+              client.Person(name: 'parent'),
+            );
+            await testClient.offlineSync.syncOnce(clientSession);
+            await serverSession.db.transactionForUser(
+              testCrdtUserId,
+              (tx) => server.RequiredCascadeChild.db.insertRow(
+                serverSession,
+                server.RequiredCascadeChild(name: 'server-child', parentId: person.id!),
+                transaction: tx,
+              ),
+            );
+            childReports = [];
+            configured = (session, event) async {
+              final children = await server.RequiredCascadeChild.db.find(session);
+              childReports.add((
+                event: event,
+                children: [for (final child in children) child.name],
+              ));
+            };
+            addTearDown(() => configured = record);
+          });
+
+          group('when the client deletes the person and synchronizes once,', () {
+            setUp(() async {
+              await client.Person.db.deleteRow(clientSession, person);
+              await testClient.offlineSync.syncOnce(clientSession);
+            });
+
+            test(
+              'then the received event lists the cascade child table as affected.',
+              () {
+                final received = childReports
+                    .map((report) => report.event)
+                    .whereType<OfflineSyncReceivedMerge>()
+                    .single;
+
+                expect(
+                  received.affectedTables,
+                  contains(server.RequiredCascadeChild.t.tableName),
+                );
+              },
+            );
+
+            test('then the callback no longer sees the cascade child.', () {
+              final report = childReports.singleWhere(
+                (report) => report.event is OfflineSyncReceivedMerge,
+              );
+
+              expect(report.children, isEmpty);
+            });
+          });
+        },
+      );
 
       group('Given a continuous client upload to a shared space held in transit,', () {
         late UuidValue sharedSpaceId;
@@ -699,50 +748,6 @@ void main() {
 
           test('then the client reports no sent event.', () {
             expect(clientEvents.whereType<OfflineSyncSentMerge>(), isEmpty);
-          });
-        });
-      });
-
-      group('Given the running pod,', () {
-        group('when the callback is configured again and the client then '
-            'synchronizes a person once,', () {
-          late Object? configureError;
-          late List<OfflineSyncMergeEvent> replacement;
-
-          setUp(() async {
-            replacement = [];
-            try {
-              pod.configureOfflineSync(
-                onMergeSuccess: (_, event) => replacement.add(event),
-              );
-              configureError = null;
-            } on Object catch (error) {
-              configureError = error;
-            }
-            await client.Person.db.insertRow(
-              clientSession,
-              client.Person(name: 'client-person'),
-            );
-            await testClient.offlineSync.syncOnce(clientSession);
-          });
-
-          test('then configuring fails with a StateError.', () {
-            expect(
-              configureError,
-              isA<StateError>().having(
-                (error) => error.message,
-                'message',
-                'Call configureOfflineSync before pod.start().',
-              ),
-            );
-          });
-
-          test('then the first callback receives the event.', () {
-            expect(reports, hasLength(1));
-          });
-
-          test('then the replacement callback receives nothing.', () {
-            expect(replacement, isEmpty);
           });
         });
       });
@@ -905,8 +910,7 @@ void main() {
             });
 
             test(
-              "then sending the first user's person to the second user is reported "
-              'under the second user.',
+              "then sending the first user's person to the second user is reported under the second user.",
               () {
                 final sent = sharedSpaceReports.whereType<OfflineSyncSentMerge>();
 
@@ -919,32 +923,34 @@ void main() {
           },
         );
 
-        group('when the first user writes a personal and a shared person and '
-            'synchronizes,', () {
-          setUp(() async {
-            await client.Person.db.insertRow(
-              firstClientSession,
-              client.Person(name: 'first-user-personal-person'),
-            );
-            await firstClientSession.db.transactionForUser(
-              testCrdtUserId,
-              (tx) => client.Person.db.insertRow(
+        group(
+          'when the first user writes a personal and a shared person and synchronizes,',
+          () {
+            setUp(() async {
+              await client.Person.db.insertRow(
                 firstClientSession,
-                client.Person(name: 'first-user-shared-person'),
-                transaction: tx,
-              ),
-              spaceId: sharedSpaceId,
-            );
-            await firstClient.offlineSync.syncOnce(firstClientSession);
-          });
+                client.Person(name: 'first-user-personal-person'),
+              );
+              await firstClientSession.db.transactionForUser(
+                testCrdtUserId,
+                (tx) => client.Person.db.insertRow(
+                  firstClientSession,
+                  client.Person(name: 'first-user-shared-person'),
+                  transaction: tx,
+                ),
+                spaceId: sharedSpaceId,
+              );
+              await firstClient.offlineSync.syncOnce(firstClientSession);
+            });
 
-          test('then one event is reported for each space.', () {
-            expect(
-              sharedSpaceReports.map((event) => event.spaceUuid),
-              unorderedEquals([testCrdtUserId, sharedSpaceId]),
-            );
-          });
-        });
+            test('then one event is reported for each space.', () {
+              expect(
+                sharedSpaceReports.map((event) => event.spaceUuid),
+                unorderedEquals([testCrdtUserId, sharedSpaceId]),
+              );
+            });
+          },
+        );
       });
     },
   );
@@ -1101,74 +1107,79 @@ void main() {
           });
         });
 
-        group('when the peer skips the second space, sends an older fact for it '
-            'and acknowledges the retried batch,', () {
-          late CrdtMergeInsert older;
-          late List<CrdtMergeChange> retried;
-          late OfflineSyncEndOfBatch retryBoundary;
+        group(
+          'when the peer skips the second space, sends an older fact for it and acknowledges the retried batch,',
+          () {
+            late CrdtMergeInsert older;
+            late List<CrdtMergeChange> retried;
+            late OfflineSyncEndOfBatch retryBoundary;
 
-          setUp(() async {
-            release.complete();
-            input.add(
-              OfflineSyncCommitted(batchId: boundary.batchId, skippedSpaces: [second]),
-            );
-            older = _uniqueInsert(
-              second,
-              'older',
-              secondSentHlc.datetime.subtract(const Duration(seconds: 1)),
-            );
-            input
-              ..add(OfflineSyncMergeChunk(batchId: 1, changes: [older]))
-              ..add(
-                OfflineSyncEndOfBatch(
-                  batchId: 1,
-                  finalForOnce: false,
-                  checkpoints: [
-                    OfflineSyncSpaceCheckpoint(uuidSpaceId: second, revision: 1),
-                  ],
+            setUp(() async {
+              release.complete();
+              input.add(
+                OfflineSyncCommitted(
+                  batchId: boundary.batchId,
+                  skippedSpaces: [second],
                 ),
               );
-            retried = (await next<OfflineSyncMergeChunk>()).changes;
-            retryBoundary = await next<OfflineSyncEndOfBatch>();
-            // The retry can be sent before the older fact commits; acknowledging
-            // it only then keeps the order of the two events fixed.
-            await _waitFor(
-              () => events.any((event) => event is OfflineSyncReceivedMerge),
-            );
-            input.add(OfflineSyncCommitted(batchId: retryBoundary.batchId));
-            await _waitFor(() => events.length == 3);
-          });
-
-          test('then the retried batch carries only the second space.', () {
-            expect(retried.map((change) => change.uuidSpaceId).toSet(), {second});
-            expect(
-              retryBoundary.checkpoints.map((checkpoint) => checkpoint.uuidSpaceId),
-              [
+              older = _uniqueInsert(
                 second,
-              ],
-            );
-          });
-
-          test('then the second space is reported as sent only after its retry.', () {
-            expect(events.map(_directionAndSpace), [
-              ('sent', first),
-              ('received', second),
-              ('sent', second),
-            ]);
-          });
-
-          test(
-            "then the skipped batch leaves the second space's committed clock alone.",
-            () {
-              expect(
-                events
-                    .where((event) => event.spaceUuid == second)
-                    .map((event) => event.syncedHlc),
-                [older.hlc, secondSentHlc],
+                'older',
+                secondSentHlc.datetime.subtract(const Duration(seconds: 1)),
               );
-            },
-          );
-        });
+              input
+                ..add(OfflineSyncMergeChunk(batchId: 1, changes: [older]))
+                ..add(
+                  OfflineSyncEndOfBatch(
+                    batchId: 1,
+                    finalForOnce: false,
+                    checkpoints: [
+                      OfflineSyncSpaceCheckpoint(uuidSpaceId: second, revision: 1),
+                    ],
+                  ),
+                );
+              retried = (await next<OfflineSyncMergeChunk>()).changes;
+              retryBoundary = await next<OfflineSyncEndOfBatch>();
+              // The retry can be sent before the older fact commits; acknowledging
+              // it only then keeps the order of the two events fixed.
+              await _waitFor(
+                () => events.any((event) => event is OfflineSyncReceivedMerge),
+              );
+              input.add(OfflineSyncCommitted(batchId: retryBoundary.batchId));
+              await _waitFor(() => events.length == 3);
+            });
+
+            test('then the retried batch carries only the second space.', () {
+              expect(retried.map((change) => change.uuidSpaceId).toSet(), {second});
+              expect(
+                retryBoundary.checkpoints.map((checkpoint) => checkpoint.uuidSpaceId),
+                [
+                  second,
+                ],
+              );
+            });
+
+            test('then the second space is reported as sent only after its retry.', () {
+              expect(events.map(_directionAndSpace), [
+                ('sent', first),
+                ('received', second),
+                ('sent', second),
+              ]);
+            });
+
+            test(
+              "then the skipped batch leaves the second space's committed clock alone.",
+              () {
+                expect(
+                  events
+                      .where((event) => event.spaceUuid == second)
+                      .map((event) => event.syncedHlc),
+                  [older.hlc, secondSentHlc],
+                );
+              },
+            );
+          },
+        );
       });
     },
   );
