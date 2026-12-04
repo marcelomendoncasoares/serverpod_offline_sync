@@ -9,8 +9,6 @@ import '../test_tools/client_session.dart';
 void main() {
   initTestClientSession();
 
-  final syncTables = testSyncTables;
-
   late OfflineSyncDatabaseSession offlineSyncSession;
   late OfflineSyncEngine offlineSync;
 

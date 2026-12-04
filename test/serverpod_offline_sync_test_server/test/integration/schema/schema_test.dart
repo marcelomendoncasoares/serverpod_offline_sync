@@ -212,12 +212,12 @@ void main() {
     () async {
       final (tableRows, _) = await CrdtSchemaRegistry(
         session,
-        syncTables: testSyncTables,
+        syncTables: syncTables,
       ).syncAndGetSchema();
 
       expect(
         tableRows.map((t) => t.name),
-        unorderedEquals(testSyncTables.map((t) => t.tableName)),
+        unorderedEquals(syncTables.map((t) => t.tableName)),
       );
     },
   );
@@ -258,7 +258,7 @@ void main() {
 
       final (tableRows, _) = await CrdtSchemaRegistry(
         session,
-        syncTables: testSyncTables,
+        syncTables: syncTables,
         tableDefinitions: _withOverrides([
           fkOnlyDefinition,
           cityDefinition,
@@ -268,7 +268,7 @@ void main() {
 
       expect(
         tableRows.map((t) => t.name),
-        unorderedEquals(testSyncTables.map((t) => t.tableName)),
+        unorderedEquals(syncTables.map((t) => t.tableName)),
       );
     },
   );
@@ -280,7 +280,7 @@ void main() {
     () async {
       final offlineSyncSession = OfflineSyncDatabaseSession.wraps(
         testSession,
-        syncTables: testSyncTables,
+        syncTables: syncTables,
       );
 
       await expectLater(offlineSyncSession.db.initialize(), completes);
@@ -294,12 +294,12 @@ void main() {
     () async {
       final (tableRows, _) = await CrdtSchemaRegistry(
         session,
-        syncTables: testSyncTables,
+        syncTables: syncTables,
       ).syncAndGetSchema();
 
       expect(
         tableRows.map((t) => t.name),
-        unorderedEquals(testSyncTables.map((t) => t.tableName)),
+        unorderedEquals(syncTables.map((t) => t.tableName)),
       );
     },
   );
@@ -391,7 +391,7 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: testSyncTables,
+          syncTables: syncTables,
           tableDefinitions: _withOverrides([
             requiredForeignKeyDefinition,
             personDefinition,
@@ -453,7 +453,7 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: testSyncTables,
+          syncTables: syncTables,
           tableDefinitions: _withOverrides([
             requiredForeignKeyDefinition,
             cityDefinition,
@@ -507,7 +507,7 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: testSyncTables,
+          syncTables: syncTables,
           tableDefinitions: _withOverrides([mixedUniqueDefinition, personDefinition]),
         ),
         throwsA(
@@ -529,7 +529,7 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: [...testSyncTables, UniqueNoRelease.t],
+          syncTables: [...syncTables, UniqueNoRelease.t],
         ),
         throwsA(
           isA<StateError>().having(
@@ -552,7 +552,7 @@ void main() {
     () async {
       final offlineSyncSession = OfflineSyncDatabaseSession.wraps(
         testSession,
-        syncTables: [...testSyncTables, UniqueNoRelease.t],
+        syncTables: [...syncTables, UniqueNoRelease.t],
       );
 
       await expectLater(
@@ -593,7 +593,7 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: testSyncTables,
+          syncTables: syncTables,
           tableDefinitions: _withOverrides([noSpaceRelationDefinition]),
         ),
         throwsA(
@@ -629,7 +629,7 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: testSyncTables,
+          syncTables: syncTables,
           tableDefinitions: _withOverrides([wrongActionDefinition]),
         ),
         throwsA(
@@ -665,7 +665,7 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: testSyncTables,
+          syncTables: syncTables,
           tableDefinitions: _withOverrides([nonDeferredSpaceDefinition]),
         ),
         returnsNormally,
@@ -693,7 +693,7 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: testSyncTables,
+          syncTables: syncTables,
           tableDefinitions: _withOverrides([nonDeferredDefinition]),
         ),
         throwsA(
@@ -732,7 +732,7 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: testSyncTables,
+          syncTables: syncTables,
           tableDefinitions: _withOverrides([immediateDefinition]),
         ),
         throwsA(
@@ -767,7 +767,7 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: testSyncTables,
+          syncTables: syncTables,
           tableDefinitions: _withOverrides([nonDeferredNullableDefinition]),
         ),
         returnsNormally,
@@ -795,7 +795,7 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: testSyncTables,
+          syncTables: syncTables,
           tableDefinitions: _withOverrides([restrictDefinition]),
         ),
         throwsA(
@@ -833,7 +833,7 @@ void main() {
       expect(
         () => CrdtSchemaRegistry(
           session,
-          syncTables: testSyncTables,
+          syncTables: syncTables,
           tableDefinitions: _withOverrides([restrictSpaceDefinition]),
         ),
         throwsA(isA<StateError>()),

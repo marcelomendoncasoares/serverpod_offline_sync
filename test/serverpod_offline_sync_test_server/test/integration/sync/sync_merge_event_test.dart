@@ -33,10 +33,6 @@ typedef _Report = ({OfflineSyncMergeEvent event, List<String> names});
 void main() {
   initTestClientSession(withPersistentUser: true);
 
-  final clientSyncTables = client.syncTables;
-
-  final serverSyncTables = server.syncTables;
-
   final reports = <_Report>[];
   final sharedSpaceReports = <OfflineSyncMergeEvent>[];
 
@@ -54,7 +50,7 @@ void main() {
       final rawServerSession = sessionBuilder.build();
       OfflineSyncServerOnMergeSuccess configured = record;
       final pod = rawServerSession.serverpod
-        ..initializeOfflineSync(syncTables: serverSyncTables)
+        ..initializeOfflineSync(syncTables: server.syncTables)
         ..configureOfflineSync(
           onMergeSuccess: (session, event) => configured(session, event),
         )
@@ -76,14 +72,14 @@ void main() {
 
         clientSession = OfflineSyncDatabaseSession.wraps(
           testSession,
-          syncTables: clientSyncTables,
+          syncTables: client.syncTables,
           persistentUserId: testCrdtUserId,
         );
         await clientSession.db.initialize();
 
         serverSession = OfflineSyncDatabaseSession.wraps(
           rawServerSession,
-          syncTables: serverSyncTables,
+          syncTables: server.syncTables,
         );
         await serverSession.db.initialize();
       });
@@ -455,7 +451,7 @@ void main() {
             );
 
             clientSync = OfflineSyncEngine(
-              syncTables: clientSyncTables,
+              syncTables: client.syncTables,
               serializationManager: clientSession.db.serializationManager,
             );
             final pending = await clientSync
@@ -779,7 +775,7 @@ void main() {
         ..configureOfflineSync(
           onMergeSuccess: (_, event) => sharedSpaceReports.add(event),
         )
-        ..initializeOfflineSync(syncTables: serverSyncTables)
+        ..initializeOfflineSync(syncTables: server.syncTables)
         ..authenticationHandler = (session, token) async => AuthenticationInfo(
           token.split(' ').last,
           <Scope>{},
@@ -801,21 +797,21 @@ void main() {
 
         firstClientSession = OfflineSyncDatabaseSession.wraps(
           testSession,
-          syncTables: clientSyncTables,
+          syncTables: client.syncTables,
           persistentUserId: testCrdtUserId,
         );
         await firstClientSession.db.initialize();
 
         secondClientSession = OfflineSyncDatabaseSession.wraps(
           await createAdditionalTestSession(),
-          syncTables: clientSyncTables,
+          syncTables: client.syncTables,
           persistentUserId: secondUserId,
         );
         await secondClientSession.db.initialize();
 
         serverSession = OfflineSyncDatabaseSession.wraps(
           rawServerSession,
-          syncTables: serverSyncTables,
+          syncTables: server.syncTables,
         );
         await serverSession.db.initialize();
       });
@@ -948,10 +944,9 @@ void main() {
     rollbackDatabase: RollbackDatabase.disabled,
     (sessionBuilder, _) {
       final rawServerSession = sessionBuilder.build();
-      final syncTables = server.syncTables;
       OfflineSyncOnMergeSuccess? onEvent;
       rawServerSession.serverpod
-        ..initializeOfflineSync(syncTables: syncTables)
+        ..initializeOfflineSync(syncTables: server.syncTables)
         ..configureOfflineSync(onMergeSuccess: (_, event) => onEvent?.call(event));
 
       group('Given a server session with a batch for two spaces awaiting '
@@ -979,7 +974,7 @@ void main() {
           );
           final serverSession = OfflineSyncDatabaseSession.wraps(
             rawServerSession,
-            syncTables: syncTables,
+            syncTables: server.syncTables,
           );
           await serverSession.db.initialize();
           for (final spaceId in [userId, sharedSpaceId]) {

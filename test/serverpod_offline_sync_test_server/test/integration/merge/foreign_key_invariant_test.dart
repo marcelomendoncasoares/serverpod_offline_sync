@@ -3021,7 +3021,7 @@ void main() {
         singleBatchSession = session;
         splitBatchSession = OfflineSyncDatabaseSession.wraps(
           await createAdditionalTestSession(),
-          syncTables: testSyncTables,
+          syncTables: syncTables,
         );
         await splitBatchSession.db.initialize();
 
@@ -3163,7 +3163,7 @@ void main() {
         singleBatchSession = session;
         splitBatchSession = OfflineSyncDatabaseSession.wraps(
           await createAdditionalTestSession(),
-          syncTables: testSyncTables,
+          syncTables: syncTables,
         );
         await splitBatchSession.db.initialize();
 

@@ -21,9 +21,9 @@ void main() {
       setUp(() async {
         final author = await syncNode(
           await createAdditionalTestSession(),
-          testSyncTables,
+          syncTables,
         );
-        peer = await syncNode(await createAdditionalTestSession(), testSyncTables);
+        peer = await syncNode(await createAdditionalTestSession(), syncTables);
         row = Unique(id: const Uuid().v7obj(), name: 'original');
         final start = DateTime.now().toUtc();
         await withClock(Clock.fixed(start), () async {
@@ -64,7 +64,7 @@ void main() {
         late SyncNode mirror;
 
         setUp(() async {
-          mirror = await syncNode(await createAdditionalTestSession(), testSyncTables);
+          mirror = await syncNode(await createAdditionalTestSession(), syncTables);
           await pushChanges(peer, mirror);
         });
 

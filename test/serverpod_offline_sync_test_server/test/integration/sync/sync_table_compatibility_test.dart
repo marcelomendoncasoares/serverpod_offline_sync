@@ -24,12 +24,8 @@ void main() {
       late OfflineSyncDatabaseSession clientSession;
       late OfflineSyncDatabaseSession serverSession;
 
-      final serverSyncTables = server.syncTables;
-
-      final clientSyncTables = client.syncTables;
-
       rawServerSession.serverpod
-        ..initializeOfflineSync(syncTables: serverSyncTables)
+        ..initializeOfflineSync(syncTables: server.syncTables)
         ..authenticationHandler = (session, token) async => AuthenticationInfo(
           testCrdtUserId.toString(),
           <Scope>{},
@@ -43,14 +39,14 @@ void main() {
 
         clientSession = OfflineSyncDatabaseSession.wraps(
           testSession,
-          syncTables: clientSyncTables,
+          syncTables: client.syncTables,
           persistentUserId: testCrdtUserId,
         );
         await clientSession.db.initialize();
 
         serverSession = OfflineSyncDatabaseSession.wraps(
           rawServerSession,
-          syncTables: serverSyncTables,
+          syncTables: server.syncTables,
         );
         await serverSession.db.initialize();
       });
@@ -86,14 +82,12 @@ void main() {
       late OfflineSyncDatabaseSession clientSession;
       late OfflineSyncDatabaseSession serverSession;
 
-      final serverSyncTables = server.syncTables;
-
-      final clientSyncTables = client.syncTables
+      final olderClientTables = client.syncTables
           .where((t) => t != client.Unique.t)
           .toList();
 
       rawServerSession.serverpod
-        ..initializeOfflineSync(syncTables: serverSyncTables)
+        ..initializeOfflineSync(syncTables: server.syncTables)
         ..authenticationHandler = (session, token) async => AuthenticationInfo(
           testCrdtUserId.toString(),
           <Scope>{},
@@ -107,9 +101,9 @@ void main() {
 
         clientSession = OfflineSyncDatabaseSession.wraps(
           testSession,
-          syncTables: clientSyncTables,
+          syncTables: olderClientTables,
           context: OfflineSyncDatabaseContext(
-            syncTables: clientSyncTables,
+            syncTables: olderClientTables,
             serializationManager: _OlderClientProtocol(),
           ),
           persistentUserId: testCrdtUserId,
@@ -118,7 +112,7 @@ void main() {
 
         serverSession = OfflineSyncDatabaseSession.wraps(
           rawServerSession,
-          syncTables: serverSyncTables,
+          syncTables: server.syncTables,
         );
         await serverSession.db.initialize();
       });

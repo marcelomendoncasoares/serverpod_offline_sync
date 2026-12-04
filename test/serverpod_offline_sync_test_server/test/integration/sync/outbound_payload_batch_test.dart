@@ -20,7 +20,7 @@ void main() {
       late Map<UuidValue, (UuidValue, String)> expected;
 
       setUpAll(() async {
-        author = await syncNode(await createAdditionalTestSession(), testSyncTables);
+        author = await syncNode(await createAdditionalTestSession(), syncTables);
         first = const Uuid().v7obj();
         second = const Uuid().v7obj();
         expected = {};
@@ -51,7 +51,7 @@ void main() {
           final counting = QueryCountingDatabase(author.raw.db);
           final collector = OfflineSyncDatabaseSession(
             counting,
-            syncTables: testSyncTables,
+            syncTables: syncTables,
           );
           await collector.db.initialize();
           counting.queryCount = 0;
@@ -107,7 +107,7 @@ void main() {
       late Map<UuidValue, UuidValue> inserted;
 
       setUpAll(() async {
-        author = await syncNode(await createAdditionalTestSession(), testSyncTables);
+        author = await syncNode(await createAdditionalTestSession(), syncTables);
         first = const Uuid().v7obj();
         second = const Uuid().v7obj();
         checkpoints = {};
@@ -175,7 +175,7 @@ void main() {
           final counting = QueryCountingDatabase(author.raw.db);
           final collector = OfflineSyncDatabaseSession(
             counting,
-            syncTables: testSyncTables,
+            syncTables: syncTables,
           );
           await collector.db.initialize();
           counting.queryCount = 0;
@@ -226,7 +226,7 @@ void main() {
     late List<Person> renamed;
 
     setUpAll(() async {
-      author = await syncNode(await createAdditionalTestSession(), testSyncTables);
+      author = await syncNode(await createAdditionalTestSession(), syncTables);
       final space = const Uuid().v7obj();
       final people = [
         for (var index = 0; index < 3; index++)
@@ -266,7 +266,7 @@ void main() {
         final recording = _StatementRecordingDatabase(author.raw.db);
         final collector = OfflineSyncDatabaseSession(
           recording,
-          syncTables: testSyncTables,
+          syncTables: syncTables,
         );
         await collector.db.initialize();
         recording.statements.clear();

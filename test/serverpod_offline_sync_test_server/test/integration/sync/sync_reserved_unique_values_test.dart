@@ -15,7 +15,7 @@ void main() {
     late List<Unique> swap;
 
     setUp(() async {
-      node = await syncNode(await createAdditionalTestSession(), testSyncTables);
+      node = await syncNode(await createAdditionalTestSession(), syncTables);
       final first = Unique(id: const Uuid().v7obj(), name: 'contested');
       final second = Unique(id: const Uuid().v7obj(), name: 'contested');
       final third = Unique(id: const Uuid().v7obj(), name: 'contested');
@@ -26,13 +26,13 @@ void main() {
         node.offlineSync,
         second,
         space: testCrdtUserId,
-        tables: testSyncTables,
+        tables: syncTables,
       );
       await mergeIndependentInsert(
         node.offlineSync,
         third,
         space: testCrdtUserId,
-        tables: testSyncTables,
+        tables: syncTables,
       );
       before = await _export(node);
       names = Map.fromEntries(
@@ -130,7 +130,7 @@ void main() {
     late List<Object?> before;
 
     setUp(() async {
-      node = await syncNode(await createAdditionalTestSession(), testSyncTables);
+      node = await syncNode(await createAdditionalTestSession(), syncTables);
       row = Unique(id: const Uuid().v7obj(), name: 'ordinary');
       await node.offlineSync.db.transactionForUser(
         testCrdtUserId,
@@ -742,9 +742,9 @@ void main() {
     setUpAll(() async {
       final source = await syncNode(
         await createAdditionalTestSession(),
-        testSyncTables,
+        syncTables,
       );
-      target = await syncNode(await createAdditionalTestSession(), testSyncTables);
+      target = await syncNode(await createAdditionalTestSession(), syncTables);
       final row = Unique(id: const Uuid().v7obj(), name: 'ordinary');
       await source.offlineSync.db.transactionForUser(
         testCrdtUserId,
@@ -823,9 +823,9 @@ void main() {
     setUpAll(() async {
       final source = await syncNode(
         await createAdditionalTestSession(),
-        testSyncTables,
+        syncTables,
       );
-      target = await syncNode(await createAdditionalTestSession(), testSyncTables);
+      target = await syncNode(await createAdditionalTestSession(), syncTables);
       final row = Unique(id: const Uuid().v7obj(), name: 'ordinary');
       await source.offlineSync.db.transactionForUser(
         testCrdtUserId,
@@ -911,7 +911,7 @@ void main() {
     late SyncNode node;
 
     setUpAll(() async {
-      node = await syncNode(await createAdditionalTestSession(), testSyncTables);
+      node = await syncNode(await createAdditionalTestSession(), syncTables);
     });
 
     group('when a value matching the generated suffix is inserted, ', () {
@@ -943,8 +943,8 @@ void main() {
     const missingUuid = 'name__park__';
 
     setUpAll(() async {
-      source = await syncNode(await createAdditionalTestSession(), testSyncTables);
-      target = await syncNode(await createAdditionalTestSession(), testSyncTables);
+      source = await syncNode(await createAdditionalTestSession(), syncTables);
+      target = await syncNode(await createAdditionalTestSession(), syncTables);
     });
 
     group('when those names are inserted and an empty peer bootstraps, ', () {

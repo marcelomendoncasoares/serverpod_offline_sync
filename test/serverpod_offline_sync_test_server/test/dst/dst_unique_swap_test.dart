@@ -25,7 +25,7 @@ void main() {
         session,
         second,
         space: space,
-        tables: testSyncTables,
+        tables: syncTables,
       );
       before = await _names();
       authoredBefore = await _authoredNames();
@@ -92,14 +92,14 @@ void main() {
         session,
         second,
         space: space,
-        tables: testSyncTables,
+        tables: syncTables,
       );
       final third = Unique(id: const Uuid().v7obj(), name: 'contested');
       await mergeIndependentInsert(
         session,
         third,
         space: space,
-        tables: testSyncTables,
+        tables: syncTables,
       );
       before = await _names();
       authoredBefore = await _authoredNames();
