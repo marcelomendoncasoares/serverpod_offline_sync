@@ -308,6 +308,34 @@ void main() {
   );
 
   test(
+    'Given a synced table with a nullable parentId referencing its own id, '
+    'when a unique index makes the relation one-to-one, '
+    'then initialization accepts the self-reference.',
+    () {
+      final types = testSession.db.serializationManager
+          .getTargetTableDefinitions()
+          .singleWhere((table) => table.name == Types.t.tableName);
+      final uniqueParent = IndexDefinition(
+        indexName: 'types_parent_unique',
+        elements: [IndexElementDefinition(type: .column, definition: 'parentId')],
+        type: 'btree',
+        isUnique: true,
+        isPrimary: false,
+      );
+      expect(
+        () => CrdtSchemaRegistry(
+          testSession,
+          syncTables: [Types.t],
+          tableDefinitions: [
+            types.copyWith(indexes: [...types.indexes, uniqueParent]),
+          ],
+        ),
+        returnsNormally,
+      );
+    },
+  );
+
+  test(
     'Given a CRDT schema registry with a synced nullable foreign-key-only unique index, '
     'when syncAndGetSchema is called, '
     'then the index is accepted.',
