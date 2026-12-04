@@ -692,7 +692,8 @@ void main() {
   });
 
   test(
-    'Given only person is registered, when initializing the database, '
+    'Given only person is registered, '
+    'when initializing the database, '
     'then incoming and outgoing foreign keys crossing the boundary are reported.',
     () async {
       final subset = OfflineSyncDatabaseSession.wraps(

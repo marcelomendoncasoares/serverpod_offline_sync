@@ -16,46 +16,111 @@ void main() {
     final local = ordinary.toTableDefinition().copyWith(foreignKeys: []);
     final owner = domain.foreignKeys.single;
 
-    for (final (child, parent, columns, targets) in [
-      (domain, local.name, ['label'], ['id']),
-      (local, domain.name, ['label'], ['id']),
-      (domain, 'crdt_nodes', ['label'], ['id']),
-      (local, 'offline_sync_spaces', ['spaceId'], ['id']),
-      (domain, domain.name, ['id', 'label'], ['id', 'label']),
-    ]) {
-      test(
-        'when ${child.name}(${columns.join(', ')}) references $parent, '
-        'then initialization identifies the unsupported constraint.',
-        () {
-          final fk = owner.copyWith(
+    TableDefinition withForeignKey(
+      TableDefinition child, {
+      required String parent,
+      List<String> columns = const ['label'],
+      List<String> targetColumns = const ['id'],
+    }) {
+      return child.copyWith(
+        foreignKeys: [
+          ...child.foreignKeys,
+          owner.copyWith(
             constraintName: 'example_fk',
             onDelete: ForeignKeyAction.restrict,
             columns: columns,
             referenceTable: parent,
-            referenceColumns: targets,
-          );
-          expect(
-            () => CrdtSchemaRegistry(
-              testSession,
-              syncTables: [synced],
-              tableDefinitions: [
-                for (final t in [domain, local])
-                  t == child ? t.copyWith(foreignKeys: [...t.foreignKeys, fk]) : t,
-              ],
-            ),
-            throwsA(
-              isA<StateError>().having(
-                (e) => e.message,
-                'constraint',
-                contains(
-                  'example_fk: public.${child.name}(${columns.join(', ')}) -> public.$parent(${targets.join(', ')})',
-                ),
-              ),
-            ),
-          );
-        },
+            referenceColumns: targetColumns,
+          ),
+        ],
       );
     }
+
+    void initialize(List<TableDefinition> definitions) {
+      CrdtSchemaRegistry(
+        testSession,
+        syncTables: [synced],
+        tableDefinitions: definitions,
+      );
+    }
+
+    Matcher reportsForeignKey(String endpoints) => throwsA(
+      isA<StateError>().having(
+        (error) => error.message,
+        'constraint',
+        contains('example_fk: $endpoints'),
+      ),
+    );
+
+    test(
+      'when the synced table references the ordinary table, '
+      'then initialization identifies the unsupported foreign key.',
+      () {
+        expect(
+          () => initialize([withForeignKey(domain, parent: local.name), local]),
+          reportsForeignKey('public.domain_record(label) -> public.local_record(id)'),
+        );
+      },
+    );
+
+    test(
+      'when the ordinary table references the synced table, '
+      'then initialization identifies the unsupported foreign key.',
+      () {
+        expect(
+          () => initialize([domain, withForeignKey(local, parent: domain.name)]),
+          reportsForeignKey('public.local_record(label) -> public.domain_record(id)'),
+        );
+      },
+    );
+
+    test(
+      'when the synced table references the node metadata table, '
+      'then initialization identifies the unsupported foreign key.',
+      () {
+        expect(
+          () => initialize([withForeignKey(domain, parent: 'crdt_nodes'), local]),
+          reportsForeignKey('public.domain_record(label) -> public.crdt_nodes(id)'),
+        );
+      },
+    );
+
+    test(
+      'when the ordinary table references the space metadata table through spaceId, '
+      'then initialization identifies the unsupported foreign key.',
+      () {
+        expect(
+          () => initialize([
+            domain,
+            withForeignKey(local, parent: 'offline_sync_spaces', columns: ['spaceId']),
+          ]),
+          reportsForeignKey(
+            'public.local_record(spaceId) -> public.offline_sync_spaces(id)',
+          ),
+        );
+      },
+    );
+
+    test(
+      'when the synced table references itself through two columns, '
+      'then initialization identifies the unsupported foreign key.',
+      () {
+        expect(
+          () => initialize([
+            withForeignKey(
+              domain,
+              parent: domain.name,
+              columns: ['id', 'label'],
+              targetColumns: ['id', 'label'],
+            ),
+            local,
+          ]),
+          reportsForeignKey(
+            'public.domain_record(id, label) -> public.domain_record(id, label)',
+          ),
+        );
+      },
+    );
 
     test('when a local table references a same-named table in another schema, '
         'then ordinary foreign keys are accepted.', () {
@@ -65,15 +130,11 @@ void main() {
         referenceTableSchema: 'audit',
       );
       expect(
-        () => CrdtSchemaRegistry(
-          testSession,
-          syncTables: [synced],
-          tableDefinitions: [
-            domain,
-            other,
-            local.copyWith(foreignKeys: [fk]),
-          ],
-        ),
+        () => initialize([
+          domain,
+          other,
+          local.copyWith(foreignKeys: [fk]),
+        ]),
         returnsNormally,
       );
     });
