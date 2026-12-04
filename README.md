@@ -310,9 +310,10 @@ fundamental to the design and can never be lifted.
   relation).
 - Foreign keys between application tables must connect two synced tables or two
   non-synced tables. A non-synced table can also declare an integer `spaceId`
-  referencing `offline_sync_spaces.id` with `onDelete=Cascade`. Deleting the
-  space removes its local rows. Those rows stay on the device or server that
-  stored them.
+  referencing `offline_sync_spaces.id`. On space deletion, `Cascade` removes
+  local rows and `SetNull` clears a nullable reference. With `Restrict` or
+  `NoAction`, the app must clear the references or delete those rows before
+  the purge can commit. These rows stay local to the device or server.
 - Non-nullable foreign-key relations must be declared as `deferred`.
 
 Respecting these limitations, all other database invariants — including every

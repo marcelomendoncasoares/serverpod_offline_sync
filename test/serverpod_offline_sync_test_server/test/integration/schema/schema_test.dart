@@ -36,6 +36,29 @@ void main() {
       );
     }
 
+    TableDefinition localSpaceReference(
+      ForeignKeyAction? onDelete, {
+      bool nullable = true,
+      ForeignKeyAction? onUpdate,
+      DeferrableConstraint? deferrable,
+    }) => local.copyWith(
+      columns: [
+        for (final column in local.columns)
+          if (column.name == 'spaceId')
+            column.copyWith(isNullable: nullable)
+          else
+            column,
+      ],
+      foreignKeys: [
+        owner.copyWith(
+          constraintName: 'example_fk',
+          onDelete: onDelete,
+          onUpdate: onUpdate,
+          deferrable: deferrable,
+        ),
+      ],
+    );
+
     void initialize(List<TableDefinition> definitions) {
       CrdtSchemaRegistry(
         testSession,
@@ -86,14 +109,33 @@ void main() {
     );
 
     test(
-      'when the ordinary table restricts deletion of its space, '
-      'then initialization identifies the unsupported foreign key.',
+      'when the ordinary table requires a space and cascades on its deletion, '
+      'then initialization accepts the relation.',
       () {
         expect(
-          () => initialize([
-            domain,
-            withForeignKey(local, parent: 'offline_sync_spaces', columns: ['spaceId']),
-          ]),
+          () => initialize([domain, localSpaceReference(.cascade, nullable: false)]),
+          returnsNormally,
+        );
+      },
+    );
+
+    test(
+      'when the ordinary table clears its optional space reference on deletion, '
+      'then initialization accepts the relation.',
+      () {
+        expect(
+          () => initialize([domain, localSpaceReference(.setNull)]),
+          returnsNormally,
+        );
+      },
+    );
+
+    test(
+      'when the ordinary table requires a space but requests SetNull on deletion, '
+      'then initialization reports the invalid space reference.',
+      () {
+        expect(
+          () => initialize([domain, localSpaceReference(.setNull, nullable: false)]),
           reportsForeignKey(
             'public.local_record(spaceId) -> public.offline_sync_spaces(id)',
           ),
@@ -102,20 +144,76 @@ void main() {
     );
 
     test(
-      'when the ordinary table requires a space and cascades on its deletion, '
-      'then initialization accepts the ownership relation.',
+      'when the ordinary table restricts deletion of a referenced space, '
+      'then initialization accepts the relation.',
       () {
-        final requiredOwner = local.copyWith(
-          columns: [
-            for (final column in local.columns)
-              if (column.name == 'spaceId')
-                column.copyWith(isNullable: false)
-              else
-                column,
-          ],
-          foreignKeys: [owner],
+        expect(
+          () => initialize([domain, localSpaceReference(.restrict, nullable: false)]),
+          returnsNormally,
         );
-        expect(() => initialize([domain, requiredOwner]), returnsNormally);
+      },
+    );
+
+    test(
+      'when the ordinary table uses immediate NoAction on space deletion, '
+      'then initialization accepts the relation.',
+      () {
+        expect(
+          () => initialize([domain, localSpaceReference(.noAction)]),
+          returnsNormally,
+        );
+      },
+    );
+
+    test(
+      'when the ordinary table defers NoAction until commit, '
+      'then initialization accepts the relation.',
+      () {
+        expect(
+          () => initialize([
+            domain,
+            localSpaceReference(.noAction, deferrable: .initiallyDeferred),
+          ]),
+          returnsNormally,
+        );
+      },
+    );
+
+    test(
+      'when the ordinary table uses the SQL default delete action, '
+      'then initialization accepts the relation.',
+      () {
+        expect(
+          () => initialize([domain, localSpaceReference(null)]),
+          returnsNormally,
+        );
+      },
+    );
+
+    test(
+      'when the ordinary table requests SetDefault on space deletion, '
+      'then initialization reports the invalid space reference.',
+      () {
+        expect(
+          () => initialize([domain, localSpaceReference(.setDefault)]),
+          reportsForeignKey(
+            'public.local_record(spaceId) -> public.offline_sync_spaces(id)',
+          ),
+        );
+      },
+    );
+
+    test(
+      'when the ordinary table requests Cascade when the space key is updated, '
+      'then initialization reports the invalid space reference.',
+      () {
+        expect(
+          () =>
+              initialize([domain, localSpaceReference(.restrict, onUpdate: .cascade)]),
+          reportsForeignKey(
+            'public.local_record(spaceId) -> public.offline_sync_spaces(id)',
+          ),
+        );
       },
     );
 
@@ -137,6 +235,24 @@ void main() {
           () => initialize([domain, invalidOwner]),
           reportsForeignKey(
             'public.local_record(spaceId) -> public.offline_sync_spaces(id)',
+          ),
+        );
+      },
+    );
+
+    test(
+      'when the synced table requests SetNull on space deletion, '
+      'then initialization reports its invalid ownership relation.',
+      () {
+        final syncedWithSetNull = domain.copyWith(
+          foreignKeys: [
+            owner.copyWith(constraintName: 'example_fk', onDelete: .setNull),
+          ],
+        );
+        expect(
+          () => initialize([syncedWithSetNull, local]),
+          reportsForeignKey(
+            'public.domain_record(spaceId) -> public.offline_sync_spaces(id)',
           ),
         );
       },
@@ -766,9 +882,7 @@ void main() {
           isA<StateError>().having(
             (e) => e.message,
             'message',
-            contains(
-              'spaceId ownership relation to offline_sync_spaces.id with onDelete=Cascade',
-            ),
+            contains('Synced tables require onDelete=Cascade.'),
           ),
         ),
       );

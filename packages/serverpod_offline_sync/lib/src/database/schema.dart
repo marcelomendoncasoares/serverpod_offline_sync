@@ -689,26 +689,45 @@ List<String> _missingCrdtSpaceRelations(
   ];
 }
 
-bool _isIntegerSpaceId(ColumnDefinition column) =>
-    column.name == 'spaceId' &&
-    (column.columnType == ColumnType.bigint || column.columnType == ColumnType.integer);
-
-bool _hasCrdtSpaceRelation(TableDefinition tableDefinition) {
-  return tableDefinition.columns.any(
-        (column) => column.isNullable && _isIntegerSpaceId(column),
-      ) &&
-      tableDefinition.foreignKeys.any(_isCrdtSpaceForeignKey);
+ColumnDefinition? _integerSpaceId(TableDefinition table) {
+  final column = table.findColumnNamed('spaceId');
+  return switch (column?.columnType) {
+    ColumnType.bigint || ColumnType.integer => column,
+    _ => null,
+  };
 }
 
-bool _isCrdtSpaceForeignKey(ForeignKeyDefinition fk) {
+bool _hasCrdtSpaceRelation(TableDefinition table) =>
+    _integerSpaceId(table)?.isNullable == true &&
+    table.foreignKeys.any(_isCrdtSpaceForeignKey);
+
+bool _isCrdtSpaceForeignKey(ForeignKeyDefinition fk) =>
+    fk.onDelete == ForeignKeyAction.cascade && _isSpaceIdReference(fk);
+
+bool _isSpaceIdReference(ForeignKeyDefinition fk) {
   return fk.columns.length == 1 &&
       fk.columns.single == 'spaceId' &&
       fk.referenceTableSchema == 'public' &&
       fk.referenceTable == 'offline_sync_spaces' &&
       fk.referenceColumns.length == 1 &&
       fk.referenceColumns.single == 'id' &&
-      fk.onDelete == ForeignKeyAction.cascade &&
       (fk.onUpdate == null || fk.onUpdate == ForeignKeyAction.noAction);
+}
+
+bool _allowsSpaceReference(
+  TableDefinition table,
+  ForeignKeyDefinition fk, {
+  required bool isSynced,
+}) {
+  if (!_isSpaceIdReference(fk)) return false;
+  final column = _integerSpaceId(table);
+  if (column == null) return false;
+  return switch (fk.onDelete) {
+    ForeignKeyAction.cascade => true,
+    ForeignKeyAction.setNull => !isSynced && column.isNullable,
+    ForeignKeyAction.restrict || ForeignKeyAction.noAction || null => !isSynced,
+    ForeignKeyAction.setDefault => false,
+  };
 }
 
 /// Metadata identities come from the module's generated schema, including
@@ -727,14 +746,13 @@ void _validateForeignKeyBoundaries(
   final violations = <String>[];
   for (final table in definitions) {
     final child = (table.schema, table.name);
+    final isSynced = synced.contains(child);
     for (final fk in table.foreignKeys) {
       final parent = (fk.referenceTableSchema, fk.referenceTable);
-      // Any application table can opt into physical deletion with its local space.
-      if (_isCrdtSpaceForeignKey(fk) && table.columns.any(_isIntegerSpaceId)) continue;
+      if (_allowsSpaceReference(table, fk, isSynced: isSynced)) continue;
       if (_metadataTables.contains(child) == _metadataTables.contains(parent) &&
-          synced.contains(child) == synced.contains(parent) &&
-          (!synced.contains(child) ||
-              (fk.columns.length == 1 && fk.referenceColumns.length == 1))) {
+          isSynced == synced.contains(parent) &&
+          (!isSynced || (fk.columns.length == 1 && fk.referenceColumns.length == 1))) {
         continue;
       }
       violations.add(
@@ -748,8 +766,10 @@ void _validateForeignKeyBoundaries(
     'Unsupported offline sync foreign keys: ${(violations..sort()).join('; ')}. '
     'Keep related application tables on the same side of the sync boundary or '
     'remove the relation. Synced relations must use a single column. Only '
-    'the integer spaceId ownership relation to offline_sync_spaces.id with '
-    'onDelete=Cascade may reference sync metadata.',
+    'an integer spaceId referencing public.offline_sync_spaces.id with '
+    'onUpdate=NoAction may reference sync metadata. Synced tables require '
+    'onDelete=Cascade. Non-synced tables also allow Restrict and NoAction, '
+    'and SetNull when spaceId is nullable.',
   );
 }
 
