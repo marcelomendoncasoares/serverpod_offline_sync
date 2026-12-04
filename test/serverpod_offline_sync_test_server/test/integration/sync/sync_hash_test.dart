@@ -14,43 +14,6 @@ void main() {
   final uniqueDefinition = protocol.getTableDefinition(Unique.t);
   final typesDefinition = protocol.getTableDefinition(Types.t);
 
-  test(
-    'Given SetDefault relations referencing the same fallback UUID, '
-    'when the UUID literals differ in case and quoting, '
-    'then the schemas remain compatible.',
-    () {
-      const uuid = '550e8400-e29b-41d4-a716-446655440000';
-      expect(_parentDefaultHash("'${uuid.toUpperCase()}'"), _parentDefaultHash(uuid));
-    },
-  );
-
-  test(
-    'Given a nullable SetDefault relation with a fixed fallback, '
-    'when the fallback becomes null, '
-    'then the schemas are incompatible.',
-    () {
-      expect(
-        _parentDefaultHash(null),
-        isNot(_parentDefaultHash('550e8400-e29b-41d4-a716-446655440000')),
-      );
-    },
-  );
-
-  test(
-    'Given a relation that clears the parent on deletion, '
-    'when its insertion default changes, '
-    'then the schemas remain compatible.',
-    () {
-      expect(
-        _parentDefaultHash(null, onDelete: ForeignKeyAction.setNull),
-        _parentDefaultHash(
-          '550e8400-e29b-41d4-a716-446655440000',
-          onDelete: ForeignKeyAction.setNull,
-        ),
-      );
-    },
-  );
-
   group('Given table definitions with different table and schema elements order,', () {
     final baseDefinitions = [
       addressDefinition,
@@ -331,6 +294,43 @@ void main() {
       },
     );
   });
+
+  test(
+    'Given SetDefault relations referencing the same fallback UUID, '
+    'when the UUID literals differ in case and quoting, '
+    'then the schemas remain compatible.',
+    () {
+      const uuid = '550e8400-e29b-41d4-a716-446655440000';
+      expect(_parentDefaultHash("'${uuid.toUpperCase()}'"), _parentDefaultHash(uuid));
+    },
+  );
+
+  test(
+    'Given a nullable SetDefault relation with a fixed fallback, '
+    'when the fallback becomes null, '
+    'then the schemas are incompatible.',
+    () {
+      expect(
+        _parentDefaultHash(null),
+        isNot(_parentDefaultHash('550e8400-e29b-41d4-a716-446655440000')),
+      );
+    },
+  );
+
+  test(
+    'Given a relation that clears the parent on deletion, '
+    'when its insertion default changes, '
+    'then the schemas remain compatible.',
+    () {
+      expect(
+        _parentDefaultHash(null, onDelete: ForeignKeyAction.setNull),
+        _parentDefaultHash(
+          '550e8400-e29b-41d4-a716-446655440000',
+          onDelete: ForeignKeyAction.setNull,
+        ),
+      );
+    },
+  );
 }
 
 String _parentDefaultHash(
