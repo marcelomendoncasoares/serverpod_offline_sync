@@ -314,7 +314,8 @@ fundamental to the design and can never be lifted.
   local rows and `SetNull` clears a nullable reference. With `Restrict` or
   `NoAction`, the app must clear the references or delete those rows before
   the purge can commit. These rows stay local to the device or server.
-- Non-nullable foreign-key relations must be declared as `deferred`.
+- Non-nullable foreign keys between synced application tables must be declared
+  as `deferred`.
 
 Respecting these limitations, all other database invariants — including every
 foreign-key action — are preserved, with the exception of check constraints,
