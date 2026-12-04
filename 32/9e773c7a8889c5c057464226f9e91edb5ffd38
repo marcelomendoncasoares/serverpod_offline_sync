@@ -1,0 +1,154 @@
+## Performance Benchmark (1,000 rows)
+
+This benchmark measures the performance impact of using CRDT metadata synchronization on database operations.
+```
+📊 SELECT performance impact:
+  Time: 13.00 ms --> 14.22 ms (1.22 ms)
+  CRDT overhead: 9.39% slower
+```
+```
+📊 INSERT performance impact:
+  Time: 46.93 ms --> 113.30 ms (66.37 ms)
+  CRDT overhead: 141.44% slower
+  Delay per insert: 66.37 μs
+```
+```
+📊 UPDATE performance impact:
+  Time: 51.98 ms --> 526.10 ms (474.12 ms)
+  CRDT overhead: 912.08% slower
+  Delay per update: 474.12 μs
+```
+```
+📊 UPSERT (INSERT) performance impact:
+  Time: 46.83 ms --> 117.03 ms (70.21 ms)
+  CRDT overhead: 149.92% slower
+  Delay per upsert (insert): 70.21 μs
+```
+```
+📊 UPSERT (UPDATE) performance impact:
+  Time: 55.22 ms --> 274.62 ms (219.40 ms)
+  CRDT overhead: 397.33% slower
+  Delay per upsert (update): 219.40 μs
+```
+```
+📊 DELETE performance impact:
+  Time: 30.49 ms --> 449.42 ms (418.93 ms)
+  CRDT overhead: 1,373.87% slower
+  Delay per delete: 418.93 μs
+```
+```
+🔭 SELECT space impact (100 extra users, 100,000 CRDT noise rows):
+  find all (1,000 rows): 12.27 ms --> 13.07 ms space-scoped (+6.53%) / 12.39 ms unscoped (+0.94%)
+  findById (per lookup): 175.47 μs --> 574.53 μs space-scoped (+227.43%) / 207.22 μs unscoped (+18.10%)
+```
+```
+💽 Storage impact (base footprint removed):
+  Base database size: 776.00 KB --> 776.00 KB
+  INSERT only:
+    Net storage: 120.00 KB --> 204.00 KB (+84.00 KB)
+    CRDT overhead: 70.00% increase
+    Extra storage per inserted row: +86.02 B
+  INSERT + UPDATE:
+    Net storage: 132.00 KB --> 624.00 KB (+492.00 KB)
+    CRDT overhead: 372.73% increase
+    Extra storage per updated column: +52.22 B
+  INSERT + UPDATE + DELETE:
+    Net storage: 132.00 KB --> 684.00 KB (+552.00 KB)
+    CRDT overhead: 418.18% increase
+    Extra storage per deleted row: +61.44 B
+  Storage overhead range: 70.00% --> 418.18%
+```
+
+## Merge Benchmark (1,000 changes)
+
+This benchmark measures the time to apply remote CRDT changes to the local database through the sync merge path.
+```
+🔀 MERGE INSERT performance:
+  Merge time: 480.15 ms
+  Time per change: 480.15 μs
+  Throughput: 2,083 changes/s
+  Queries: 1,011 per batch (1.01 per change)
+  Rows returned: 1,005.00 per batch
+  Rows by type: CrdtNode: 2.00, OfflineSyncSpace: 1.00, OfflineSyncSpaceNode: 1.00, sql: 1,001.00
+```
+```
+🔀 MERGE UPDATE performance:
+  Merge time: 428.10 ms
+  Time per change: 428.10 μs
+  Throughput: 2,336 changes/s
+  Queries: 1,811 per batch (1.81 per change)
+  Rows returned: 4,404.00 per batch
+  Rows by type: CrdtDataField: 2,400.00, CrdtDataRow: 1,000.00, CrdtNode: 2.00, OfflineSyncSpace: 1.00, OfflineSyncSpaceNode: 1.00, sql: 1,000.00
+```
+```
+🔀 MERGE DELETE performance:
+  Merge time: 418.16 ms
+  Time per change: 418.16 μs
+  Throughput: 2,391 changes/s
+  Queries: 2,014 per batch (2.01 per change)
+  Rows returned: 4,004.00 per batch
+  Rows by type: CrdtDataRow: 2,000.00, CrdtNode: 2.00, OfflineSyncSpace: 1.00, OfflineSyncSpaceNode: 1.00, sql: 2,000.00
+```
+```
+🔀 MERGE MIXED performance:
+  Batch: 334 inserts + 333 updates + 333 deletes
+  Merge time: 849.10 ms
+  Time per change: 849.10 μs
+  Throughput: 1,178 changes/s
+  Queries: 2,021 per batch (2.02 per change)
+  Rows returned: 5,335.00 per batch
+  Rows by type: CrdtDataField: 333.00, CrdtDataRow: 2,332.00, CrdtNode: 2.00, OfflineSyncSpace: 1.00, OfflineSyncSpaceNode: 1.00, sql: 2,666.00
+```
+```
+🔀 MERGE UNIQUE CONFLICT performance:
+  Batch: 500 text + 500 uuid conflicting inserts
+  Merge time: 473.35 ms
+  Time per change: 473.35 μs
+  Throughput: 2,113 changes/s
+  Queries: 42 per batch (0.04 per change)
+  Rows returned: 15,006.00 per batch
+  Rows by type: CrdtDataAttemptedValue: 2.00, CrdtDataField: 2,000.00, CrdtDataRow: 3,000.00, CrdtNode: 2.00, OfflineSyncSpace: 1.00, OfflineSyncSpaceNode: 1.00, sql: 10,000.00
+```
+```
+🔀 MERGE SET DEFAULT ORIGINAL DELETE / RESTORE performance:
+  Batch: 1,000 town/company pairs sharing one default
+  Merge time: 6.06 ms
+  Time per change: 6.06 ms
+  Throughput: 165 changes/s
+  Queries: 22 per batch (22.50 per change)
+  Rows returned: 15.00 per batch
+  Rows by type: CrdtDataAttemptedValue: 0.50, CrdtDataField: 1.00, CrdtDataRow: 4.00, CrdtNode: 2.00, OfflineSyncSpace: 1.00, OfflineSyncSpaceNode: 1.00, sql: 5.50
+```
+```
+🔀 MERGE SET DEFAULT DEFAULT DELETE / RESTORE performance:
+  Batch: 1,000 town/company pairs sharing one default
+  Merge time: 5.27 ms
+  Time per change: 5.27 ms
+  Throughput: 190 changes/s
+  Queries: 18 per batch (18.00 per change)
+  Rows returned: 9.00 per batch
+  Rows by type: CrdtDataRow: 2.00, CrdtNode: 2.00, OfflineSyncSpace: 1.00, OfflineSyncSpaceNode: 1.00, sql: 3.00
+```
+```
+🔀 MERGE FK CHAIN INSERT performance:
+  Batch: 111 families × 9 related rows
+  Merge time: 258.99 ms
+  Time per change: 259.25 μs
+  Throughput: 3,857 changes/s
+  Queries: 79 per batch (0.08 per change)
+  Rows returned: 5,445.00 per batch
+  Rows by type: CrdtDataField: 888.00, CrdtDataRow: 1,887.00, CrdtNode: 2.00, OfflineSyncSpace: 1.00, OfflineSyncSpaceNode: 1.00, sql: 2,666.00
+```
+```
+🔀 MERGE FK CHAIN DELETE performance:
+  Batch: root + restrict blocker deletes across 111 families of 9 rows
+  Merge time: 193.20 ms
+  Time per change: 870.29 μs
+  Throughput: 1,149 changes/s
+  Queries: 480 per batch (2.16 per change)
+  Rows returned: 4,112.00 per batch
+  Rows by type: CrdtDataAttemptedValue: 1.00, CrdtDataField: 888.00, CrdtDataRow: 1,221.00, CrdtNode: 2.00, OfflineSyncSpace: 1.00, OfflineSyncSpaceNode: 1.00, sql: 1,998.00
+```
+
+------------------------------------------------------------
+✅ Benchmark complete!
