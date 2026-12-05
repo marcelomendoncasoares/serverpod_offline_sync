@@ -1,4 +1,10 @@
-## Unreleased
+## 1.0.0
+
+> [!IMPORTANT]
+> When upgrading from `0.0.13`, apply the offline sync module migration on
+> the server and clients. If your synced schema uses `onDelete=SetDefault`,
+> upgrade the server and clients together. Older versions omit the fallback
+> value from the sync schema hash.
 
 - feat: BREAKING. Passes one `OfflineSyncMergeEvent` per space and batch to the
   `onMergeSuccess` callback instead of positional arguments. Its type tells
@@ -29,11 +35,9 @@
   any single integer column. Each reference supports `Cascade`, `Restrict`,
   `NoAction`, or `SetNull` when its column is nullable.
 - fix: Rejects sync when peers use different fallback UUIDs for an
-  `onDelete=SetDefault` relation. Projects with these relations must upgrade
-  the server and clients together because older releases omit the fallback
-  from the sync schema hash. Apply the module migration on the server and
-  clients. On first open, each existing space rebuilds its stored projection
-  before syncing. Later opens rebuild spaces whose schema has changed.
+  `onDelete=SetDefault` relation. On first open, each existing space rebuilds
+  its stored projection before syncing. Later opens rebuild spaces whose schema
+  has changed.
 
 ## 0.0.13
 
