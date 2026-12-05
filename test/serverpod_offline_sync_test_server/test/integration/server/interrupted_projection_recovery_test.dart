@@ -31,7 +31,7 @@ void main() {
   });
 
   withServerpod(
-    'PostgreSQL projection recovery',
+    '[PostgreSQL projection recovery]',
     rollbackDatabase: RollbackDatabase.disabled,
     serverDirectory: directory,
     configOverride: (config) => config.copyWith(
