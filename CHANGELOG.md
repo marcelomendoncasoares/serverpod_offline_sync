@@ -1,11 +1,5 @@
 ## 1.0.0
 
-> [!IMPORTANT]
-> When upgrading from `0.0.13`, apply the offline sync module migration on
-> the server and clients. If your synced schema uses `onDelete=SetDefault`,
-> upgrade the server and clients together. Older versions omit the fallback
-> value from the sync schema hash.
-
 - feat: BREAKING. Passes one `OfflineSyncMergeEvent` per space and batch to the
   `onMergeSuccess` callback instead of positional arguments. Its type tells
   whether this side received the changes or the peer committed the ones it sent.
