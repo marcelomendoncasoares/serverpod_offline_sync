@@ -1,5 +1,10 @@
 # Serverpod Offline Sync
 
+> [!IMPORTANT]
+> This repository is archived and kept for historical reference. The package now
+> lives in the
+> [Serverpod monorepo](https://github.com/serverpod/serverpod/tree/main/modules/serverpod_offline_sync/serverpod_offline_sync).
+
 [![GitHub](https://img.shields.io/badge/GitHub-marcelomendoncasoares-181717.svg?style=flat&logo=github)](https://github.com/marcelomendoncasoares)
 [![Pub Package](https://img.shields.io/pub/v/serverpod_offline_sync.svg)](https://pub.dev/packages/serverpod_offline_sync)
 [![Dart SDK Version](https://badgen.net/pub/sdk-version/serverpod_offline_sync)](https://pub.dev/packages/serverpod_offline_sync)
